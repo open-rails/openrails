@@ -546,15 +546,6 @@ func (s *Service) fulfil(ctx context.Context, d *db.DB, invoice *Invoice, line g
 	}
 }
 
-// seats is a line's quantity as a count; a recurring line without seats bills
-// one unit.
-func seats(quantity *int32) int {
-	if quantity == nil {
-		return 1
-	}
-	return int(*quantity)
-}
-
 // collected records the charge on the collection or direct charge action that took it.
 func (s *Service) collected(ctx context.Context, q *gen.Queries, invoice *Invoice, charge *Charge, now time.Time) error {
 	if charge == nil || charge.OperationID == uuid.Nil {

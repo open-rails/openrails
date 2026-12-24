@@ -436,6 +436,7 @@ func (r *Runtime) buildIntentRegistry(clock clockwork.Clock) *intents.Registry {
 	invColHandler.Breaker = r.Collector.Breaker()
 	invColHandler.PSPDisarmed = r.PSPPostureDisarmed
 	subColHandler := checkout.NewSubscriptionCollectionHandler(r.DB, r.CollectionResolver, r.Config, clock)
+	subColHandler.Invoices = r.Invoices
 	subColHandler.Breaker = r.Collector.Breaker()
 	subColHandler.PSPDisarmed = r.PSPPostureDisarmed
 	registry := intents.NewRegistry(

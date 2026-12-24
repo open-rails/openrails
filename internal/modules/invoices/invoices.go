@@ -406,18 +406,6 @@ func LineInt32(v *int) (*int32, error) {
 	return &out, nil
 }
 
-// creditOf reads a line's frozen credit benefit.
-func creditOf(l gen.BillingInvoiceLine) (*models.CreditGrantSnapshot, error) {
-	if len(l.CreditGrant) == 0 || string(l.CreditGrant) == "null" {
-		return nil, nil
-	}
-	var out models.CreditGrantSnapshot
-	if err := json.Unmarshal(l.CreditGrant, &out); err != nil {
-		return nil, err
-	}
-	return &out, out.Validate()
-}
-
 // uuidOf reads an optional typed id.
 func uuidOf(id *uuid.UUID) uuid.UUID {
 	if id == nil {

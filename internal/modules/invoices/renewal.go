@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jonboulle/clockwork"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/catalog"
@@ -18,7 +17,7 @@ import (
 	"github.com/open-rails/openrails/internal/hostevents"
 	"github.com/open-rails/openrails/internal/jobargs"
 	"github.com/open-rails/openrails/internal/modules/discounts"
-	"github.com/open-rails/openrails/internal/modules/entitlements"
+	"github.com/open-rails/openrails/internal/modules/invoices/fulfil"
 	"github.com/open-rails/openrails/internal/modules/ledger"
 	"github.com/open-rails/openrails/internal/modules/tax"
 	"github.com/open-rails/openrails/internal/notificationinbox"
@@ -349,7 +348,7 @@ func StartRenewalCollection(ctx context.Context, q *gen.Queries, invoice gen.Bil
 // instead, with the refunded payment. keepCanceled means the lifecycle granted
 // the period without resuming renewal. payment is nil when a reversal recorded
 // none.
-func RenewalPaid(ctx context.Context, d *db.DB, merchantID, invoiceID, attemptID uuid.UUID, payment *uuid.UUID, transactionID string, now time.Time, clock clockwork.Clock, keepCanceled bool) error {
+func (s *Service) RenewalPaid(ctx context.Context, d *db.DB, merchantID, invoiceID, attemptID uuid.UUID, payment *uuid.UUID, transactionID string, now time.Time, keepCanceled bool) error {
 	q := d.Gen(ctx)
 	invoice, err := q.LockInvoice(ctx, gen.LockInvoiceParams{MerchantID: merchantID, ID: invoiceID})
 	if err != nil {
@@ -388,7 +387,7 @@ func RenewalPaid(ctx context.Context, d *db.DB, merchantID, invoiceID, attemptID
 	if n, err := q.SetInvoicePaid(ctx, gen.SetInvoicePaidParams{MerchantID: merchantID, ID: invoiceID, PaymentID: payment, Now: now}); err != nil || n != 1 {
 		return errors.Join(err, fmt.Errorf("renewal invoice %s did not complete", invoiceID))
 	}
-	if err := entitlements.RollCompsPastPaidRenewal(ctx, d.Tx(), invoice, now); err != nil {
+	if err := s.fulfilment.FulfilRenewal(ctx, d, invoice, now); err != nil {
 		return fmt.Errorf("roll comps for paid renewal %s: %w", invoiceID, err)
 	}
 	if invoice.SubscriptionID != nil {
@@ -408,8 +407,19 @@ func RenewalPaid(ctx context.Context, d *db.DB, merchantID, invoiceID, attemptID
 		return err
 	}
 	if payment != nil {
+		charge := &fulfil.Charge{PaymentID: *payment}
+		inv := fulfil.Invoice{Row: &invoice, LineCount: len(lines)}
 		for _, line := range lines {
-			if err := fundCreditLine(ctx, d, line, *payment, now, clock); err != nil {
+			if !hasCreditGrant(line) {
+				continue
+			}
+			if _, err := s.fulfilment.Fulfil(ctx, d, fulfil.KindCredit, fulfil.Request{
+				Invoice: inv,
+				Line:    line,
+				Charge:  charge,
+				Now:     now,
+				Clock:   s.Clock,
+			}); err != nil {
 				return err
 			}
 		}
