@@ -17,13 +17,15 @@ WHERE id = $1::uuid AND merchant_id = $2::uuid
   AND kind = 'purge_inventory' AND status = 'completed'
   AND inventory_total_rows = $3::bigint
   AND inventory_manifest -> 'row_counts' = $4::jsonb
+  AND inventory_manifest -> 'secret_names' = $5::jsonb
 `
 
 type CountMatchingPurgeInventoriesParams struct {
-	ID         uuid.UUID
-	MerchantID uuid.UUID
-	TotalRows  int64
-	RowCounts  []byte
+	ID          uuid.UUID
+	MerchantID  uuid.UUID
+	TotalRows   int64
+	RowCounts   []byte
+	SecretNames []byte
 }
 
 func (q *Queries) CountMatchingPurgeInventories(ctx context.Context, arg CountMatchingPurgeInventoriesParams) (int64, error) {
@@ -32,6 +34,7 @@ func (q *Queries) CountMatchingPurgeInventories(ctx context.Context, arg CountMa
 		arg.MerchantID,
 		arg.TotalRows,
 		arg.RowCounts,
+		arg.SecretNames,
 	)
 	var count int64
 	err := row.Scan(&count)

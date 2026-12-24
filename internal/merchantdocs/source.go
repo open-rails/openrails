@@ -25,8 +25,8 @@ type Source interface {
 	PutCustodian(ctx context.Context, id billing.MerchantID, key string, doc Custodian, cas int64) (Doc[Custodian], error)
 	PutTaxProvider(ctx context.Context, id billing.MerchantID, key string, doc TaxProvider, cas int64) (Doc[TaxProvider], error)
 	PutShippingProvider(ctx context.Context, id billing.MerchantID, key string, doc ShippingProvider, cas int64) (Doc[ShippingProvider], error)
-	// Delete removes every document of the merchant.
-	Delete(ctx context.Context, id billing.MerchantID) error
+	// Delete removes the merchant's named documents.
+	Delete(ctx context.Context, id billing.MerchantID, names []string) error
 }
 
 // FileSource holds configuration read from files: in memory, read-only.
@@ -92,7 +92,7 @@ func (f *FileSource) PutShippingProvider(context.Context, billing.MerchantID, st
 }
 
 // Delete holds nothing to delete: the file stays the operator's.
-func (f *FileSource) Delete(_ context.Context, id billing.MerchantID) error {
+func (f *FileSource) Delete(_ context.Context, id billing.MerchantID, _ []string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	delete(f.sets, id)

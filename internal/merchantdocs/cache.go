@@ -609,12 +609,12 @@ func (c *Cache) PutShippingProvider(ctx context.Context, id billing.MerchantID, 
 	})
 }
 
-// Delete removes every document of the merchant.
-func (c *Cache) Delete(ctx context.Context, id billing.MerchantID) error {
+// Delete removes the merchant's named documents.
+func (c *Cache) Delete(ctx context.Context, id billing.MerchantID, names []string) error {
 	if err := c.held(); err != nil {
 		return err
 	}
-	if err := c.source.Delete(ctx, id); err != nil {
+	if err := c.source.Delete(ctx, id, names); err != nil {
 		return err
 	}
 	c.Forget(id)

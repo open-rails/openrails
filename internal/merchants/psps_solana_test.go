@@ -259,7 +259,7 @@ func (m *memWritableSource) PutShippingProvider(_ context.Context, id billing.Me
 	return written, nil
 }
 
-func (m *memWritableSource) Delete(_ context.Context, id billing.MerchantID) error {
+func (m *memWritableSource) Delete(_ context.Context, id billing.MerchantID, _ []string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	delete(m.sets, id)

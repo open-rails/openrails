@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"sort"
+	"slices"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -18,9 +18,8 @@ import (
 )
 
 // SecretCleanupPlan names the Vault documents a purge removes: the backend,
-// the merchant's subtree and the document paths captured before the purge.
-// Retries remove the whole subtree, catching documents written after the
-// capture.
+// the merchant's subtree and the documents under it the confirmed inventory
+// listed. A document written after the inventory is not the purge's to delete.
 type SecretCleanupPlan struct {
 	Backend string   `json:"backend"`
 	Root    string   `json:"root"`
@@ -37,32 +36,11 @@ func (s *Service) captureSecretCleanup(ctx context.Context, id billing.MerchantI
 	if !ok {
 		return nil, nil
 	}
-	set, err := vault.Load(ctx, id)
+	names, err := vault.DocumentNames(ctx, id)
 	if err != nil {
 		return nil, fmt.Errorf("inventory merchant configuration: %w", err)
 	}
-	return &SecretCleanupPlan{Backend: "vault", Root: vault.MerchantPath(id), Names: documentNames(set)}, nil
-}
-
-func documentNames(set merchantdocs.Set) []string {
-	var names []string
-	if set.HasMerchant {
-		names = append(names, "merchant")
-	}
-	for _, key := range set.PSPKeys() {
-		names = append(names, merchantdocs.PSPDoc(key))
-	}
-	for _, key := range set.CustodianKeys() {
-		names = append(names, merchantdocs.CustodianDoc(key))
-	}
-	for _, key := range set.TaxProviderKeys() {
-		names = append(names, merchantdocs.TaxProviderDoc(key))
-	}
-	for _, key := range set.ShippingProviderKeys() {
-		names = append(names, merchantdocs.ShippingProviderDoc(key))
-	}
-	sort.Strings(names)
-	return names
+	return &SecretCleanupPlan{Backend: "vault", Root: vault.MerchantPath(id), Names: names}, nil
 }
 
 func (s *Service) cleanupSecrets(ctx context.Context, id billing.MerchantID, plan SecretCleanupPlan) (int64, error) {
@@ -70,15 +48,23 @@ func (s *Service) cleanupSecrets(ctx context.Context, id billing.MerchantID, pla
 	if !ok || plan.Backend != "vault" || plan.Root != vault.MerchantPath(id) {
 		return 0, fmt.Errorf("the merchant configuration's Vault no longer matches the captured purge target")
 	}
-	if err := s.config.Delete(ctx, id); err != nil {
+	if err := s.config.Delete(ctx, id, plan.Names); err != nil {
 		return 0, err
 	}
-	remaining, err := vault.Load(ctx, id)
+	remaining, err := vault.DocumentNames(ctx, id)
 	if err != nil {
 		return 0, fmt.Errorf("verify configuration cleanup: %w", err)
 	}
-	if left := documentNames(remaining); len(left) > 0 {
-		return 0, fmt.Errorf("configuration cleanup still has %d documents", len(left))
+	var unlisted []string
+	for _, name := range remaining {
+		if slices.Contains(plan.Names, name) {
+			return 0, fmt.Errorf("configuration cleanup still has document %s", name)
+		}
+		unlisted = append(unlisted, name)
+	}
+	if len(unlisted) > 0 && s.Log != nil {
+		s.Log.WarnContext(ctx, "merchants: purge left configuration documents written after its inventory",
+			"merchant_id", id.String(), "documents", unlisted)
 	}
 	return int64(len(plan.Names)), nil
 }

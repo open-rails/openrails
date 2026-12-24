@@ -327,9 +327,9 @@ func (e *ErrPurgeRowCountMismatch) Error() string {
 	return fmt.Sprintf("refusing to purge: ExpectRows says %d, this merchant holds %d. Take a fresh purge inventory and confirm the number it reports", e.Expected, e.Found)
 }
 
-// ErrPurgeInventoryStale: no inventory exists for the merchant's CURRENT row
-// count. An inventory taken before the book changed proves the operator looked
-// at a state that no longer exists.
+// ErrPurgeInventoryStale: the supplied inventory does not record the merchant's
+// CURRENT rows and configuration documents. An inventory taken before either
+// changed proves the operator looked at a state that no longer exists.
 type ErrPurgeInventoryStale struct {
 	Slug      string
 	TotalRows int
@@ -337,7 +337,7 @@ type ErrPurgeInventoryStale struct {
 
 func (e *ErrPurgeInventoryStale) Error() string {
 	return fmt.Sprintf(
-		"refusing to purge merchant %s: no purge inventory matches its current %d rows. "+
+		"refusing to purge merchant %s: the purge inventory does not match its current %d rows and configuration documents. "+
 			"Take a fresh inventory (TakePurgeInventory), read what it says is NOT captured, then purge. "+
 			"The inventory is not a backup — it exists so the blast radius is seen, not so the data can come back",
 		e.Slug, e.TotalRows)
@@ -405,14 +405,16 @@ func (s *Service) countUnerasedPlatformCredentials(ctx context.Context, id billi
 //   - a typed row count that must equal the true blast radius.
 //   - the destructive-action gate: the instance kill switch and per-merchant
 //     policy that hold a mass cancellation. An unwired gate denies.
-//   - the purge inventory the operator read, whose recorded counts still match.
+//   - the purge inventory the operator read, whose recorded counts and
+//     configuration document names still match. It is checked before platform
+//     credentials are erased or usage posts, and again under the merchant lock.
 //
 // One transaction then deletes the merchant-owned rows, tombstones the
 // directory row, records a merchant_purge maintenance run and, when Vault holds
-// the merchant's configuration, queues the job that deletes it; River retries
-// that job until the merchant's subtree is empty. With an event store it also
-// queues the job that deletes the merchant's usage there, retried until the
-// store takes it. Purging an already purged merchant returns
+// the merchant's configuration, queues the job that deletes the documents the
+// inventory named; River retries that job until they are gone. With an event
+// store it also queues the job that deletes the merchant's usage there,
+// retried until the store takes it. Purging an already purged merchant returns
 // billing.ErrMerchantNotFound.
 func (s *Service) Purge(ctx context.Context, id billing.MerchantID, params billing.PurgeMerchantParams) (billing.MerchantPurge, error) {
 	m, err := s.merchantByID(ctx, id)
@@ -430,7 +432,7 @@ func (s *Service) Purge(ctx context.Context, id billing.MerchantID, params billi
 
 	// The true blast radius, measured before any confirmation is judged, so every
 	// refusal below can state it.
-	_, total, err := s.countMerchantOwnedRows(ctx, id, tables)
+	counts, total, err := s.countMerchantOwnedRows(ctx, id, tables)
 	if err != nil {
 		return billing.MerchantPurge{}, err
 	}
@@ -452,6 +454,20 @@ func (s *Service) Purge(ctx context.Context, id billing.MerchantID, params billi
 	actor := strings.TrimSpace(params.Actor)
 	if actor == "" {
 		return billing.MerchantPurge{}, errors.New("merchants: a purge names its actor")
+	}
+	cleanupPlan, err := s.captureSecretCleanup(ctx, id)
+	if err != nil {
+		return billing.MerchantPurge{}, err
+	}
+	if cleanupPlan != nil && s.jobs == nil {
+		return billing.MerchantPurge{}, fmt.Errorf("merchants: refusing to purge merchant %s: no job queue for its Vault cleanup", m.Slug)
+	}
+	// The inventory proves what the operator saw before anything is erased,
+	// posted or queued.
+	if err := s.pool.MerchantTx(ctx, id, func(ctx context.Context, tx pgx.Tx) error {
+		return checkPurgeInventory(ctx, gen.New(tx), id, m.Slug, params.InventoryID, counts, total, cleanupPlan)
+	}); err != nil {
+		return billing.MerchantPurge{}, err
 	}
 	remainingPlatform, err := s.countUnerasedPlatformCredentials(ctx, id)
 	if err != nil {
@@ -477,13 +493,6 @@ func (s *Service) Purge(ctx context.Context, id billing.MerchantID, params billi
 				Queued:    queued,
 			}
 		}
-	}
-	cleanupPlan, err := s.captureSecretCleanup(ctx, id)
-	if err != nil {
-		return billing.MerchantPurge{}, err
-	}
-	if cleanupPlan != nil && s.jobs == nil {
-		return billing.MerchantPurge{}, fmt.Errorf("merchants: refusing to purge merchant %s: no job queue for its Vault cleanup", m.Slug)
 	}
 	store, err := s.postUsage(ctx, id)
 	if err != nil {
@@ -516,20 +525,8 @@ func (s *Service) Purge(ctx context.Context, id billing.MerchantID, params billi
 		if params.ExpectRows != lockedTotal {
 			return &ErrPurgeRowCountMismatch{Expected: params.ExpectRows, Found: lockedTotal}
 		}
-		// inventory-before-purge: an inventory for the merchant's CURRENT row
-		// count. A stale one proves nothing about what is about to be destroyed.
-		countsJSON, err := json.Marshal(counts)
-		if err != nil {
-			return fmt.Errorf("merchants: marshal current purge counts: %w", err)
-		}
-		matching, err := txq.CountMatchingPurgeInventories(ctx, gen.CountMatchingPurgeInventoriesParams{
-			ID: params.InventoryID.UUID(), MerchantID: id.UUID(), TotalRows: int64(lockedTotal), RowCounts: countsJSON,
-		})
-		if err != nil {
-			return fmt.Errorf("merchants: check inventory-before-purge: %w", err)
-		}
-		if matching == 0 {
-			return &ErrPurgeInventoryStale{Slug: m.Slug, TotalRows: lockedTotal}
+		if err := checkPurgeInventory(ctx, txq, id, m.Slug, params.InventoryID, counts, lockedTotal, cleanupPlan); err != nil {
+			return err
 		}
 
 		expected := int64(lockedTotal)
@@ -615,7 +612,29 @@ func (s *Service) Purge(ctx context.Context, id billing.MerchantID, params billi
 	if store != nil {
 		_ = store.DeleteMerchant(merchant.WithID(ctx, id))
 	}
-	return billing.MerchantPurge{RunID: billing.RunID(runID), Rows: total, CleanupQueued: cleanupPlan != nil}, nil
+	return billing.MerchantPurge{RunID: billing.RunID(runID), Rows: total, CleanupQueued: cleanupPlan != nil || store != nil}, nil
+}
+
+// checkPurgeInventory refuses a purge whose inventory does not name the
+// merchant's current rows and Vault documents: one taken before either changed
+// proves nothing about what is about to be destroyed.
+func checkPurgeInventory(ctx context.Context, q *gen.Queries, id billing.MerchantID, slug string, inventory billing.RunID, counts map[string]int, total int, plan *SecretCleanupPlan) error {
+	names := []string{}
+	if plan != nil {
+		names = plan.Names
+	}
+	countsJSON, _ := json.Marshal(counts)
+	namesJSON, _ := json.Marshal(names)
+	matching, err := q.CountMatchingPurgeInventories(ctx, gen.CountMatchingPurgeInventoriesParams{
+		ID: inventory.UUID(), MerchantID: id.UUID(), TotalRows: int64(total), RowCounts: countsJSON, SecretNames: namesJSON,
+	})
+	if err != nil {
+		return fmt.Errorf("merchants: check inventory-before-purge: %w", err)
+	}
+	if matching == 0 {
+		return &ErrPurgeInventoryStale{Slug: slug, TotalRows: total}
+	}
+	return nil
 }
 
 // existingMerchantTables returns the subset of merchantOwnedTables that actually
