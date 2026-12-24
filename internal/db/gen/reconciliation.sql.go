@@ -111,7 +111,7 @@ func (q *Queries) ListAbandonedActions(ctx context.Context, arg ListAbandonedAct
 
 const listActionablePullIncidents = `-- name: ListActionablePullIncidents :many
 
-SELECT id, merchant_id, type, rail, psp_id, subject, severity, state, needs_person, episode, action, evidence, items_dropped, opened_at, last_seen_at, resolved_at, resolved_by, reason, expires_at, acknowledged_at, acknowledged_by, snoozed_until, last_seen_run, import_id, created_at, updated_at FROM billing.incidents
+SELECT id, merchant_id, type, rail, psp_id, subject, severity, state, needs_person, episode, action, evidence, items_dropped, opened_at, last_seen_at, resolved_at, resolved_by, reason, expires_at, acknowledged_at, acknowledged_by, snoozed_until, last_seen_run, import_id, created_at, updated_at, notice_endpoint, notice_recipients FROM billing.incidents
 WHERE merchant_id = $1::uuid AND psp_id = $2::uuid
   AND (type LIKE 'pull.%' OR type LIKE 'drift.%') AND state <> 'resolved'
 ORDER BY type, subject
@@ -161,6 +161,8 @@ func (q *Queries) ListActionablePullIncidents(ctx context.Context, arg ListActio
 			&i.ImportID,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.NoticeEndpoint,
+			&i.NoticeRecipients,
 		); err != nil {
 			return nil, err
 		}
@@ -1970,7 +1972,7 @@ FROM (
     FOR UPDATE
 ) o
 WHERE n.id = o.id
-RETURNING n.id, n.merchant_id, n.type, n.rail, n.psp_id, n.subject, n.severity, n.state, n.needs_person, n.episode, n.action, n.evidence, n.items_dropped, n.opened_at, n.last_seen_at, n.resolved_at, n.resolved_by, n.reason, n.expires_at, n.acknowledged_at, n.acknowledged_by, n.snoozed_until, n.last_seen_run, n.import_id, n.created_at, n.updated_at, o.state AS previous_state
+RETURNING n.id, n.merchant_id, n.type, n.rail, n.psp_id, n.subject, n.severity, n.state, n.needs_person, n.episode, n.action, n.evidence, n.items_dropped, n.opened_at, n.last_seen_at, n.resolved_at, n.resolved_by, n.reason, n.expires_at, n.acknowledged_at, n.acknowledged_by, n.snoozed_until, n.last_seen_run, n.import_id, n.created_at, n.updated_at, n.notice_endpoint, n.notice_recipients, o.state AS previous_state
 `
 
 type ResolveVanishedPullIncidentsParams struct {
@@ -2032,6 +2034,8 @@ func (q *Queries) ResolveVanishedPullIncidents(ctx context.Context, arg ResolveV
 			&i.BillingIncident.ImportID,
 			&i.BillingIncident.CreatedAt,
 			&i.BillingIncident.UpdatedAt,
+			&i.BillingIncident.NoticeEndpoint,
+			&i.BillingIncident.NoticeRecipients,
 			&i.PreviousState,
 		); err != nil {
 			return nil, err

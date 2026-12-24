@@ -220,27 +220,42 @@ func (c *Channels) endpoint(merchant billing.MerchantID, e endpointEntry, operat
 // Operators is where incident notices go: the destination merchant's own
 // users would take (Channel with no issuer: the document's default endpoint
 // and its operators, else the host's channel and its), or with merchant nil
-// the deployment's (incidents.NoticeAudience).
-func (c *Channels) Operators(ctx context.Context, merchant *billing.MerchantID) (incidents.Inbox, []string, error) {
+// the deployment's (incidents.NoticeAudience). The endpoint is the
+// destination's name and configuration: a changed URL, producer or secret is
+// another destination.
+func (c *Channels) Operators(ctx context.Context, merchant *billing.MerchantID) (incidents.Inbox, string, []string, error) {
 	ch := c.deploymentChannel()
 	if merchant != nil {
 		var err error
 		if ch, err = c.Channel(ctx, *merchant, ""); err != nil {
-			return nil, nil, err
+			return nil, "", nil, err
 		}
 	}
-	if ch == nil || ch.Publisher == nil || ch.Operators == nil {
-		return nil, nil, nil
+	if ch == nil || ch.Publisher == nil {
+		return nil, "", nil, nil
 	}
-	raw, err := ch.Operators(ctx)
-	if err != nil {
-		return nil, nil, err
+	var ops []string
+	if ch.Operators != nil {
+		raw, err := ch.Operators(ctx)
+		if err != nil {
+			return nil, "", nil, err
+		}
+		ops = normalizeOperators(raw)
 	}
-	ops := normalizeOperators(raw)
-	if len(ops) == 0 {
-		return nil, nil, nil
+	return inbox{ch.Publisher}, ch.Endpoint + ":" + ch.Digest, ops, nil
+}
+
+// IncidentAudience names who n tells of its merchant's incidents: its default
+// endpoint's configuration and operators. A change queues a redelivery of the
+// merchant's open notices (incidents.Redeliver).
+func IncidentAudience(n *billing.NotificationsConfig) string {
+	e, _ := endpointOf(n, "")
+	var ops []string
+	if n != nil {
+		ops = normalizeOperators(n.Operators)
 	}
-	return inbox{ch.Publisher}, ops, nil
+	sum := sha256.Sum256([]byte(e.digest() + "\x00" + strings.Join(ops, "\x00")))
+	return hex.EncodeToString(sum[:8])
 }
 
 func normalizeOperators(ids []string) []string {

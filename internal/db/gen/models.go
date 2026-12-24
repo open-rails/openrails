@@ -1074,6 +1074,10 @@ type BillingIncident struct {
 	ImportID  *uuid.UUID
 	CreatedAt time.Time
 	UpdatedAt time.Time
+	// The merchant notice destination (name and configuration digest) its current episode's notice was last delivered to; NULL when none holds it open.
+	NoticeEndpoint *string
+	// The operators at notice_endpoint holding its current episode's open notice, withdrawn from them when it closes or they leave the roster.
+	NoticeRecipients []string
 }
 
 // The records (subscriptions, payments, operations, provider facts...) an incident is about, each open until it clears; the incident resolves when its last item clears. A body is redacted: provider ids, codes and amounts, never a person's details or card data. An orphan's item keeps the provider fact its cause holds (blocks.Keep). Retention: deleted with their incident; a kept body is dropped when its item is placed, and 540 days after it was last seen, its open item then clearing.
@@ -1110,6 +1114,10 @@ type BillingIncidentNoticeGroup struct {
 	OpenedAt         time.Time
 	Open             bool
 	WithdrawnThrough int64
+	// The notice destination (name and configuration digest) the group's current cycle was last delivered to; NULL when none holds it open.
+	NoticeEndpoint *string
+	// The operators at notice_endpoint holding the group's open notice, withdrawn from them when it closes or they leave the roster.
+	NoticeRecipients []string
 }
 
 // Every bill a customer pays or owes (a paid checkout's invoice, a merchant invoice, a renewal whoever collects it, a period's usage): its total in one currency, frozen once issued (a draft usage invoice's grows as its period's usage posts), and its payment state. Retention: permanent, never pruned.
