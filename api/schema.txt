@@ -23,6 +23,7 @@ migration 0019_materialize_book_access_projection.up.sql sha256:41e668bf782402db
 migration 0020_approve_held_person_action.up.sql sha256:c198c76c39dd9df216477e2d0c8edffc7ec9c9b51f5d9ae8323a05484a4bb25e
 migration 0021_import_record_erasure.up.sql sha256:13341546f0080caedd52a8ab3b38f3f9f38be2b68313d00de5f35cb1626acc64
 migration 0022_usage_backfill_insufficient_detail.up.sql sha256:8e736ea81914fc43f1a3d2116f6ef1c20141c28c6deb1080e97eba2e35924655
+migration 0027_merchant_provision_claim.up.sql sha256:e158f56c1e724977858a99b090191aa112b5472c10f5ac87f8f941397ca5b46e
 
 table billing.actions
   column id uuid NOT NULL DEFAULT uuidv7()
@@ -2096,6 +2097,7 @@ table billing.merchants
   column customer_account_mode text NOT NULL DEFAULT 'isolated'::text
   column environment text NOT NULL DEFAULT 'live'::text
   column paired_merchant_id uuid
+  column provision_claim bytea
   constraint merchants_catalog_revision_check CHECK ((catalog_revision >= 0))
   constraint merchants_catalog_source_check CHECK ((catalog_source = ANY (ARRAY['file'::text, 'dashboard'::text])))
   constraint merchants_customer_account_mode_check CHECK ((customer_account_mode = ANY (ARRAY['isolated'::text, 'shared'::text])))

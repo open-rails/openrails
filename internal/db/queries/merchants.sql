@@ -1,8 +1,22 @@
 -- Merchant directory: provisioning and names.
 
 -- name: InsertMerchant :exec
-INSERT INTO billing.merchants (id, slug, environment, status, permission_group_id)
-VALUES (sqlc.arg(id)::uuid, sqlc.arg(slug)::text, sqlc.arg(environment)::text, 'active', sqlc.arg(group_id)::text);
+INSERT INTO billing.merchants (id, slug, environment, status, permission_group_id, provision_claim)
+VALUES (sqlc.arg(id)::uuid, sqlc.arg(slug)::text, sqlc.arg(environment)::text, 'active', sqlc.arg(group_id)::text, sqlc.narg(provision_claim)::bytea);
+
+-- name: MatchesMerchantProvisionClaim :one
+SELECT EXISTS (
+    SELECT 1 FROM billing.merchants
+    WHERE id = sqlc.arg(id)::uuid AND provision_claim = sqlc.arg(claim)::bytea
+      AND slug = sqlc.arg(slug)::text AND deleted_at IS NULL
+);
+
+-- name: LockMerchantProvisionClaim :exec
+SELECT pg_advisory_lock(hashtextextended('openrails.merchant_provision:' || sqlc.arg(id)::uuid::text, 0));
+
+-- name: FinishMerchantProvisionClaim :exec
+UPDATE billing.merchants SET provision_claim = NULL
+WHERE id = sqlc.arg(id)::uuid;
 
 -- Never adopts or rebinds an existing row (restore destinations).
 -- name: InsertRestoredMerchant :one

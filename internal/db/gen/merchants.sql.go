@@ -38,8 +38,18 @@ func (q *Queries) CountMatchingPurgeInventories(ctx context.Context, arg CountMa
 	return count, err
 }
 
+const finishMerchantProvisionClaim = `-- name: FinishMerchantProvisionClaim :exec
+UPDATE billing.merchants SET provision_claim = NULL
+WHERE id = $1::uuid
+`
+
+func (q *Queries) FinishMerchantProvisionClaim(ctx context.Context, id uuid.UUID) error {
+	_, err := q.db.Exec(ctx, finishMerchantProvisionClaim, id)
+	return err
+}
+
 const getLiveMerchant = `-- name: GetLiveMerchant :one
-SELECT id, slug, status, permission_group_id, created_at, updated_at, deleted_at, permission_group_deleted_at, catalog_revision, writes, destructive_armed, catalog_source, first_pull_completed_at, manifest_bound_at, allowances_folded_through, customer_account_mode, environment, paired_merchant_id FROM billing.merchants
+SELECT id, slug, status, permission_group_id, created_at, updated_at, deleted_at, permission_group_deleted_at, catalog_revision, writes, destructive_armed, catalog_source, first_pull_completed_at, manifest_bound_at, allowances_folded_through, customer_account_mode, environment, paired_merchant_id, provision_claim FROM billing.merchants
 WHERE id = $1::uuid AND deleted_at IS NULL
 `
 
@@ -65,6 +75,7 @@ func (q *Queries) GetLiveMerchant(ctx context.Context, id uuid.UUID) (BillingMer
 		&i.CustomerAccountMode,
 		&i.Environment,
 		&i.PairedMerchantID,
+		&i.ProvisionClaim,
 	)
 	return i, err
 }
@@ -104,7 +115,7 @@ func (q *Queries) GetLiveMerchantBySlugAndEnvironment(ctx context.Context, arg G
 }
 
 const getMerchantByGroupID = `-- name: GetMerchantByGroupID :one
-SELECT id, slug, status, permission_group_id, created_at, updated_at, deleted_at, permission_group_deleted_at, catalog_revision, writes, destructive_armed, catalog_source, first_pull_completed_at, manifest_bound_at, allowances_folded_through, customer_account_mode, environment, paired_merchant_id FROM billing.merchants WHERE permission_group_id = $1::text
+SELECT id, slug, status, permission_group_id, created_at, updated_at, deleted_at, permission_group_deleted_at, catalog_revision, writes, destructive_armed, catalog_source, first_pull_completed_at, manifest_bound_at, allowances_folded_through, customer_account_mode, environment, paired_merchant_id, provision_claim FROM billing.merchants WHERE permission_group_id = $1::text
 `
 
 // Includes deleted rows so a group cannot silently acquire a new identity.
@@ -130,6 +141,7 @@ func (q *Queries) GetMerchantByGroupID(ctx context.Context, groupID string) (Bil
 		&i.CustomerAccountMode,
 		&i.Environment,
 		&i.PairedMerchantID,
+		&i.ProvisionClaim,
 	)
 	return i, err
 }
@@ -167,15 +179,16 @@ func (q *Queries) GetMerchantEnvironment(ctx context.Context, id uuid.UUID) (Get
 
 const insertMerchant = `-- name: InsertMerchant :exec
 
-INSERT INTO billing.merchants (id, slug, environment, status, permission_group_id)
-VALUES ($1::uuid, $2::text, $3::text, 'active', $4::text)
+INSERT INTO billing.merchants (id, slug, environment, status, permission_group_id, provision_claim)
+VALUES ($1::uuid, $2::text, $3::text, 'active', $4::text, $5::bytea)
 `
 
 type InsertMerchantParams struct {
-	ID          uuid.UUID
-	Slug        string
-	Environment string
-	GroupID     string
+	ID             uuid.UUID
+	Slug           string
+	Environment    string
+	GroupID        string
+	ProvisionClaim []byte
 }
 
 // Merchant directory: provisioning and names.
@@ -185,6 +198,7 @@ func (q *Queries) InsertMerchant(ctx context.Context, arg InsertMerchantParams) 
 		arg.Slug,
 		arg.Environment,
 		arg.GroupID,
+		arg.ProvisionClaim,
 	)
 	return err
 }
@@ -313,6 +327,36 @@ func (q *Queries) LockMerchantNameForRename(ctx context.Context, id uuid.UUID) (
 	var i LockMerchantNameForRenameRow
 	err := row.Scan(&i.Slug, &i.PairedMerchantID)
 	return i, err
+}
+
+const lockMerchantProvisionClaim = `-- name: LockMerchantProvisionClaim :exec
+SELECT pg_advisory_lock(hashtextextended('openrails.merchant_provision:' || $1::uuid::text, 0))
+`
+
+func (q *Queries) LockMerchantProvisionClaim(ctx context.Context, id uuid.UUID) error {
+	_, err := q.db.Exec(ctx, lockMerchantProvisionClaim, id)
+	return err
+}
+
+const matchesMerchantProvisionClaim = `-- name: MatchesMerchantProvisionClaim :one
+SELECT EXISTS (
+    SELECT 1 FROM billing.merchants
+    WHERE id = $1::uuid AND provision_claim = $2::bytea
+      AND slug = $3::text AND deleted_at IS NULL
+)
+`
+
+type MatchesMerchantProvisionClaimParams struct {
+	ID    uuid.UUID
+	Claim []byte
+	Slug  string
+}
+
+func (q *Queries) MatchesMerchantProvisionClaim(ctx context.Context, arg MatchesMerchantProvisionClaimParams) (bool, error) {
+	row := q.db.QueryRow(ctx, matchesMerchantProvisionClaim, arg.ID, arg.Claim, arg.Slug)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
 }
 
 const recordPurgeInventory = `-- name: RecordPurgeInventory :one

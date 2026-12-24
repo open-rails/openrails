@@ -1404,6 +1404,8 @@ type BillingMerchant struct {
 	Environment string
 	// The paired twin book in the other environment (live <-> test) sharing this merchant's slug; NULL when unpaired.
 	PairedMerchantID *uuid.UUID
+	// Original provisioning claim fingerprint until both books are named.
+	ProvisionClaim []byte
 }
 
 // History of each configuration change to a merchant (catalog objects, PSPs, card vaults, controls, messages, settings): before and after, by whom and how. Retention: permanent, never pruned.

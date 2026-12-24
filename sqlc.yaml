@@ -25,6 +25,7 @@ sql:
       - "internal/migrate/postgres/0020_approve_held_person_action.up.sql"
       - "internal/migrate/postgres/0021_import_record_erasure.up.sql"
       - "internal/migrate/postgres/0022_usage_backfill_insufficient_detail.up.sql"
+      - "internal/migrate/postgres/0027_merchant_provision_claim.up.sql"
     database:
       uri: "${SQLC_DATABASE_URL}"
     rules:

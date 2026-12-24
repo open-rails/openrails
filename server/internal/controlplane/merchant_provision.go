@@ -2,6 +2,7 @@ package controlplane
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -21,6 +22,7 @@ import (
 const pairedTestBookBackfillAdvisoryLock = int64(734252042137425)
 
 type provisionStore interface {
+	Claim(ctx context.Context, slug string, env billing.MerchantEnvironment, ownerUserID, displayName string) (*merchants.Merchant, error)
 	Get(ctx context.Context, id billing.MerchantID) (*merchants.Merchant, error)
 	GetBySlugAndEnvironment(ctx context.Context, slug string, env billing.MerchantEnvironment) (*merchants.Merchant, error)
 	Create(ctx context.Context, slug string, env billing.MerchantEnvironment, ownerUserID string, extraMembers []iam.GroupMember) (*merchants.Merchant, error)
@@ -51,6 +53,19 @@ func (s controlPlaneProvisionStore) GetBySlugAndEnvironment(ctx context.Context,
 	return directory.GetBySlugAndEnvironment(ctx, slug, env)
 }
 
+func (s controlPlaneProvisionStore) Claim(ctx context.Context, slug string, env billing.MerchantEnvironment, ownerUserID, displayName string) (*merchants.Merchant, error) {
+	var claim []byte
+	if displayName != "" && ownerUserID != "" {
+		claim = provisionClaim(slug, env, ownerUserID, displayName)
+	}
+	release, err := s.c.AdmitMerchantCreation(ctx, slug, ownerUserID)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	return s.c.createMerchant(ctx, slug, env, ownerUserID, nil, false, claim)
+}
+
 func (s controlPlaneProvisionStore) Create(ctx context.Context, slug string, env billing.MerchantEnvironment, ownerUserID string, extraMembers []iam.GroupMember) (*merchants.Merchant, error) {
 	var prepare func(context.Context, pgx.Tx, iam.GroupRef) error
 	if len(extraMembers) > 0 {
@@ -63,7 +78,7 @@ func (s controlPlaneProvisionStore) Create(ctx context.Context, slug string, env
 			return nil
 		}
 	}
-	return s.c.createMerchant(ctx, slug, env, ownerUserID, prepare, false)
+	return s.c.createMerchant(ctx, slug, env, ownerUserID, prepare, false, nil)
 }
 
 func (s controlPlaneProvisionStore) Pair(ctx context.Context, first, second billing.MerchantID) error {
@@ -179,29 +194,29 @@ func (c *ControlPlane) createMerchantGroup(ctx context.Context, tx pgx.Tx, mid b
 // (done with client.InTx(tx)) and the merchant row commit together: a name
 // that cannot be claimed (ErrMerchantNameTaken) leaves nothing behind.
 func (c *ControlPlane) CreateMerchant(ctx context.Context, name, ownerUserID string, prepare func(context.Context, pgx.Tx, iam.GroupRef) error) (*merchants.Merchant, error) {
-	return c.createMerchant(ctx, name, billing.MerchantEnvironmentLive, ownerUserID, prepare, false)
+	return c.createMerchant(ctx, name, billing.MerchantEnvironmentLive, ownerUserID, prepare, false, nil)
 }
 
 // CreateMerchantIn claims (name, environment) for a new merchant bound to a
 // new AuthKit group, owned by ownerUserID when set.
 func (c *ControlPlane) CreateMerchantIn(ctx context.Context, name string, environment billing.MerchantEnvironment, ownerUserID string, prepare func(context.Context, pgx.Tx, iam.GroupRef) error) (*merchants.Merchant, error) {
-	return c.createMerchant(ctx, name, environment, ownerUserID, prepare, false)
+	return c.createMerchant(ctx, name, environment, ownerUserID, prepare, false, nil)
 }
 
 // CreateManifestMerchant is CreateMerchant for the standalone merchant
 // manifest: ownerless, and recorded as the manifest's in the same transaction,
 // so no crash leaves a manifest merchant the manifest would not bind.
 func (c *ControlPlane) CreateManifestMerchant(ctx context.Context, name string, prepare func(context.Context, pgx.Tx, iam.GroupRef) error) (*merchants.Merchant, error) {
-	return c.createMerchant(ctx, name, billing.MerchantEnvironmentLive, "", prepare, true)
+	return c.createMerchant(ctx, name, billing.MerchantEnvironmentLive, "", prepare, true, nil)
 }
 
 // CreateManifestMerchantIn is CreateManifestMerchant for an explicit book
 // environment (live or test).
 func (c *ControlPlane) CreateManifestMerchantIn(ctx context.Context, name string, environment billing.MerchantEnvironment, prepare func(context.Context, pgx.Tx, iam.GroupRef) error) (*merchants.Merchant, error) {
-	return c.createMerchant(ctx, name, environment, "", prepare, true)
+	return c.createMerchant(ctx, name, environment, "", prepare, true, nil)
 }
 
-func (c *ControlPlane) createMerchant(ctx context.Context, name string, environment billing.MerchantEnvironment, ownerUserID string, prepare func(context.Context, pgx.Tx, iam.GroupRef) error, manifest bool) (*merchants.Merchant, error) {
+func (c *ControlPlane) createMerchant(ctx context.Context, name string, environment billing.MerchantEnvironment, ownerUserID string, prepare func(context.Context, pgx.Tx, iam.GroupRef) error, manifest bool, claim []byte) (*merchants.Merchant, error) {
 	if c.Core() == nil {
 		return nil, ErrNoControlPlane
 	}
@@ -218,7 +233,7 @@ func (c *ControlPlane) createMerchant(ctx context.Context, name string, environm
 		return nil, err
 	}
 	mid := billing.MerchantID(id)
-	m, err := directory.Provision(ctx, merchants.ProvisionRequest{ID: mid, Slug: name, Environment: env, PermissionGroupID: mid.String(), ManifestBound: manifest}, func(ctx context.Context, tx pgx.Tx) error {
+	m, err := directory.Provision(ctx, merchants.ProvisionRequest{ID: mid, Slug: name, Environment: env, PermissionGroupID: mid.String(), ManifestBound: manifest, ProvisionClaim: claim}, func(ctx context.Context, tx pgx.Tx) error {
 		group, err := c.createMerchantGroup(ctx, tx, mid, ownerUserID)
 		if err != nil || prepare == nil {
 			return err
@@ -242,23 +257,96 @@ func (c *ControlPlane) createMerchant(ctx context.Context, name string, environm
 	return m, nil
 }
 
-// ProvisionMerchant returns the live merchant a name resolves to, or creates
-// one bound to a new AuthKit group owned by ownerUserID, automatically
-// provisioning and pairing its test book. created reports whether this call
-// claimed the name.
-func (c *ControlPlane) ProvisionMerchant(ctx context.Context, name, ownerUserID string) (*merchants.Merchant, bool, error) {
-	return c.ProvisionMerchantIn(ctx, name, billing.MerchantEnvironmentLive, ownerUserID)
-}
-
-// ProvisionMerchantIn returns the active merchant (name, environment) resolves
-// to, or creates one bound to a new AuthKit group owned by ownerUserID. When
-// provisioning a live merchant, its paired test book is automatically ensured
-// and paired so every live merchant starts with a firewalled test environment.
-func (c *ControlPlane) ProvisionMerchantIn(ctx context.Context, name string, environment billing.MerchantEnvironment, ownerUserID string) (*merchants.Merchant, bool, error) {
+// ProvisionMerchant claims a merchant or resolves an existing one, then ensures
+// its test book and finishes naming the books for the original claim.
+func (c *ControlPlane) ProvisionMerchant(ctx context.Context, req billing.ProvisionMerchantParams) (*merchants.Merchant, bool, error) {
+	slug := billing.NormalizeMerchantSlug(req.Slug)
+	if err := billing.ValidateMerchantSlug(slug); err != nil {
+		return nil, false, fmt.Errorf("%w: %w", billing.ErrInvalidMerchantSlug, err)
+	}
 	if c == nil || c.Core() == nil {
 		return nil, false, ErrNoControlPlane
 	}
-	return provisionMerchantIn(ctx, c.provisionStore(), name, environment, ownerUserID)
+	owner := strings.TrimSpace(req.OwnerUserID)
+	name := strings.TrimSpace(req.DisplayName)
+	if name != "" {
+		if owner == "" && req.OwnerUserID != "" {
+			return nil, false, fmt.Errorf("%w: owner user ID is blank", billing.ErrInvalid)
+		}
+		directory, err := c.directory()
+		if err != nil {
+			return nil, false, err
+		}
+		if err := directory.CheckDisplayNameWritable(); err != nil {
+			return nil, false, fmt.Errorf("control plane provision %q: display name: %w", slug, err)
+		}
+	}
+	m, created, err := provisionMerchantIn(ctx, c.provisionStore(), slug, req.Environment, owner, name)
+	if err == nil && name != "" {
+		err = c.finishProvisionNames(ctx, m, owner, name)
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("control plane provision %q: %w", slug, err)
+	}
+	return m, created, nil
+}
+
+func provisionClaim(slug string, env billing.MerchantEnvironment, owner, name string) []byte {
+	claim := sha256.Sum256(fmt.Appendf(nil, "%q %q %q %q", slug, env, owner, name))
+	return claim[:]
+}
+
+func (c *ControlPlane) finishProvisionNames(ctx context.Context, m *merchants.Merchant, owner, name string) error {
+	q := gen.New(c.pool)
+	if owner != "" {
+		match := gen.MatchesMerchantProvisionClaimParams{
+			ID: m.ID.UUID(), Slug: m.Slug,
+			Claim: provisionClaim(m.Slug, m.Environment, owner, name),
+		}
+		matches, err := q.MatchesMerchantProvisionClaim(ctx, match)
+		if err != nil || !matches {
+			return err
+		}
+		conn, err := c.ConnectSession(ctx)
+		if err != nil {
+			return err
+		}
+		defer func() {
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			_ = conn.Close(cleanup)
+		}()
+		acquire, cancel := context.WithTimeout(ctx, 30*time.Second)
+		err = gen.New(conn).LockMerchantProvisionClaim(acquire, m.ID.UUID()) //openrails:session conn is a session dialed for the lock
+		cancel()
+		if err != nil {
+			return err
+		}
+		matches, err = q.MatchesMerchantProvisionClaim(ctx, match)
+		if err != nil || !matches {
+			return err
+		}
+		owns, err := c.holdsMerchantOwner(ctx, m.PermissionGroupID, owner)
+		if err != nil || !owns {
+			return err
+		}
+	}
+	directory, err := c.directory()
+	if err != nil {
+		return err
+	}
+	if err := directory.SetDisplayName(ctx, m.ID, name); err != nil {
+		return fmt.Errorf("display name: %w", err)
+	}
+	if m.Environment == billing.MerchantEnvironmentLive && m.PairedMerchantID != nil {
+		if err := directory.SetDisplayName(ctx, *m.PairedMerchantID, name); err != nil {
+			return fmt.Errorf("test display name: %w", err)
+		}
+	}
+	if owner != "" {
+		return q.FinishMerchantProvisionClaim(ctx, m.ID.UUID())
+	}
+	return nil
 }
 
 // EnsurePairedTestBook idempotently ensures an active group-bound live merchant
@@ -284,7 +372,7 @@ func (c *ControlPlane) ReconcilePairedTestBooks(ctx context.Context) (int, error
 	return reconcilePairedTestBooks(ctx, c.provisionStore(), c.Log)
 }
 
-func provisionMerchantIn(ctx context.Context, store provisionStore, name string, environment billing.MerchantEnvironment, ownerUserID string) (*merchants.Merchant, bool, error) {
+func provisionMerchantIn(ctx context.Context, store provisionStore, name string, environment billing.MerchantEnvironment, ownerUserID, displayName string) (*merchants.Merchant, bool, error) {
 	env, err := billing.NormalizeMerchantEnvironment(environment)
 	if err != nil {
 		return nil, false, fmt.Errorf("%w: %w", billing.ErrInvalid, err)
@@ -303,7 +391,7 @@ func provisionMerchantIn(ctx context.Context, store provisionStore, name string,
 				return nil, false, twinErr
 			}
 		}
-		m, err = store.Create(ctx, name, env, ownerUserID, nil)
+		m, err = store.Claim(ctx, name, env, ownerUserID, displayName)
 		if errors.Is(err, billing.ErrMerchantNameTaken) {
 			// A concurrent claim won the name; report it as existing.
 			m, err = store.GetBySlugAndEnvironment(ctx, name, env)
