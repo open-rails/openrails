@@ -664,10 +664,10 @@ A **running charge** bills a rate per hour from start to stop: a rented machine,
 | `ListRatingFailures` | list dead-letter raw usage rating failures (`GET /v1/usage/rating-failures`), newest-failed first |
 | `AmendEvent` | replace mutable fields of an active usage event in an open billing period (`PUT /v1/usage/events/{id}`); accepts `openrails.WithIdempotencyKey` (required) |
 | `VoidEvent` | cancel an active usage event in an open billing period (`POST /v1/usage/events/{id}/void`); accepts `openrails.WithIdempotencyKey` (required) |
-| `CreateBackfill` | submit historical usage events or a closed-period re-rating window (`POST /v1/usage/backfills`); accepts `openrails.WithIdempotencyKey` and `ClosedPeriodMode` (`refuse` or `preview`) |
+| `CreateBackfill` | submit historical usage events or a closed-period re-rating window (`POST /v1/usage/backfills`); accepts `openrails.WithIdempotencyKey` and `ClosedPeriodMode` (`refuse` or `preview`). Preview reports the open events staged for automatic re-rating and the closed-period diffs without writing usage, queueing posting, or changing invoices |
 | `GetBackfill` | read the status, per-event refusal details, and closed-period diffs of a usage backfill job (`GET /v1/usage/backfills/{id}`) |
-| `ApplyBackfill` | confirm a `pending_confirmation` closed-period backfill after verifying `ExpectedDiffDigest` (`POST /v1/usage/backfills/{id}/apply`); accepts `openrails.WithIdempotencyKey` (required) |
-| `DiscardBackfill` | explicitly discard a `pending_confirmation` closed-period backfill without modifying ClickHouse or invoices (`POST /v1/usage/backfills/{id}/discard`) |
+| `ApplyBackfill` | confirm a `pending_confirmation` preview after verifying `ExpectedDiffDigest` to store and queue open events and apply eligible closed-period diffs (`POST /v1/usage/backfills/{id}/apply`); accepts `openrails.WithIdempotencyKey` (required) |
+| `DiscardBackfill` | discard a `pending_confirmation` preview without storing usage, queueing posting, or changing invoices (`POST /v1/usage/backfills/{id}/discard`) |
 | `QueryMeter` | aggregate a meter's deduplicated raw usage events (`POST /v1/meters/{key}/query`) over `[From, To)` by declared dimensions (plus optional `customer_id`), filters, and calendar time buckets (`hour`, `day`, `week`, `month`) with keyset pagination |
 
 OpenRails rates a raw event sent with only `customer_key` to whichever customer holds the key when the event is rated. If you reuse or reassign keys, send `customer_id` with each event.
