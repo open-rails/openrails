@@ -335,11 +335,11 @@ func TestFindingAlerts(t *testing.T) {
 		n.dunToEnd(t, fleet)
 		require.Equal(t, 1, n.intents(t, "provider_cancel", ""), "ending it queues the NMI schedule's delete")
 		a.clock.Advance(8 * 24 * time.Hour)
-		wakeOperations(t, fleet)
 		// The external schedule delete waits on the merchant's destructive
 		// arming, under that cause's incident.
 		var held billing.Incident
 		eventually(t, func() bool {
+			wakeOperations(t, fleet)
 			for _, f := range incidentsOf(t, a.alpha, incidents.HoldControls, "", "") {
 				if f.Subject == incidents.ControlDisarmed {
 					held = f
