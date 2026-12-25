@@ -30,6 +30,7 @@ sql:
       - "internal/migrate/postgres/0025_psp_deletions.up.sql"
       - "internal/migrate/postgres/0026_configuration_unresolved.up.sql"
       - "internal/migrate/postgres/0027_merchant_provision_claim.up.sql"
+      - "internal/migrate/postgres/0028_price_migration_item_cadence_blocked.up.sql"
     database:
       uri: "${SQLC_DATABASE_URL}"
     rules:

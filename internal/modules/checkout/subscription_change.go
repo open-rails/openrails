@@ -396,6 +396,20 @@ func (s *Collector) resolveChange(ctx context.Context, req *SubscriptionChangeRe
 		if err := RequireSameCurrency(PriceAmountOf(c.currentPrice), PriceAmountOf(c.price)); err != nil {
 			return nil, err
 		}
+		// One billing cadence per subscription: changing the primary plan's
+		// cadence is refused while any live add-on item exists.
+		if !subscriptions.SamePriceCadence(c.currentPrice, c.price) {
+			hasAddons, err := s.deps.db.Gen(ctx).HasLiveSubscriptionAddons(ctx, gen.HasLiveSubscriptionAddonsParams{
+				MerchantID:     sub.MerchantID,
+				SubscriptionID: sub.ID,
+			})
+			if err != nil {
+				return nil, err
+			}
+			if hasAddons {
+				return nil, subscriptions.ErrSubscriptionPrimaryCadenceMismatch
+			}
+		}
 		if sub.Rail == models.RailSolana {
 			c.upgrade, err = SolanaTierChange(sub, c.currentProduct, c.product, c.currentPrice, c.price)
 			if err != nil {

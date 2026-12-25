@@ -85,8 +85,8 @@ func (v *Verifier) Close() {
 	}
 }
 
-// RetryDue wakes the job of each PSP holding a verification due now: one a
-// missed notification left asleep reads it within the hour. Run on each
+// RetryDue wakes the job of each PSP holding a read due now: one a
+// missed wake-up left asleep reads it within the hour. Run on each
 // (re)connect of the listener and by the hourly psp_read_retry scan.
 func (v *Verifier) RetryDue(ctx context.Context) error {
 	v.init()

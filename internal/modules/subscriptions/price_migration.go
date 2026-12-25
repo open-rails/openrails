@@ -101,8 +101,9 @@ const (
 	// NMI moves a named plan's schedule only by a plan swap.
 	migrationBlockedNMINamedPlan = "nmi_named_plan"
 	// An update writes plan_payments; one NMI does not state is not guessed.
-	migrationBlockedNMIPaymentsUnknown = "nmi_plan_payments_unknown"
-	migrationBlockedNMIScheduleMissing = "nmi_schedule_missing"
+	migrationBlockedNMIPaymentsUnknown  = "nmi_plan_payments_unknown"
+	migrationBlockedNMIScheduleMissing  = "nmi_schedule_missing"
+	migrationBlockedItemCadenceMismatch = "subscription_item_cadence_mismatch"
 )
 
 // MigrationPushes records a move's provider push or cancel release as a
@@ -502,9 +503,9 @@ const (
 
 // moveOf is what a migration to target does with a subscription on source,
 // billed on rail by policy (railRef: it names its provider's record), whose
-// push stands at push (empty when none was queued): its class, and why it is
-// blocked. It reads nothing.
-func moveOf(source, target *models.Price, pspID uuid.UUID, rail models.Rail, policy models.CollectionPolicy, railRef bool, push string) (moveClass, string) {
+// push stands at push (empty when none was queued), and whether it has live
+// non-primary add-ons: its class, and why it is blocked. It reads nothing.
+func moveOf(source, target *models.Price, pspID uuid.UUID, rail models.Rail, policy models.CollectionPolicy, railRef bool, push string, hasLiveAddons bool) (moveClass, string) {
 	switch {
 	case rail == models.RailCCBill || rail == models.RailSolana:
 		// A redirect flow or the customer's on-chain signature.
@@ -514,6 +515,9 @@ func moveOf(source, target *models.Price, pspID uuid.UUID, rail models.Rail, pol
 	case target.Archived || target.Product.Archived:
 		return moveBlocked, migrationBlockedTargetArchived
 	case policy == models.CollectionPolicyEngine:
+		if hasLiveAddons && !SamePriceCadence(source, target) {
+			return moveBlocked, migrationBlockedItemCadenceMismatch
+		}
 		return moveRenewal, ""
 	case target.Product.CreditGrant != nil:
 		// Recurring credit lots are delivered only by engine-owned renewals
@@ -636,7 +640,7 @@ func MigrationMoves(ctx context.Context, d *db.DB, subs []*models.Subscription) 
 		if target == nil {
 			return nil, fmt.Errorf("price migration %s: target price is gone", m.ID)
 		}
-		class, blocked := moveOf(prices[sub.PriceID], target, sub.PspID, sub.Rail, sub.CollectionPolicy, strings.TrimSpace(sub.RailSubscriptionID) != "", row.PushStatus)
+		class, blocked := moveOf(prices[sub.PriceID], target, sub.PspID, sub.Rail, sub.CollectionPolicy, strings.TrimSpace(sub.RailSubscriptionID) != "", row.PushStatus, row.HasLiveAddons)
 		out[sub.ID] = &Move{Migration: m, SubscriptionID: sub.ID, FromPriceID: sub.PriceID, Target: target, EffectiveAt: moveInstant(m),
 			NoticeRecordedAt: row.NoticeRecordedAt, Pushed: class == movePush && row.PushStatus == "succeeded", Blocked: blocked}
 	}
@@ -702,7 +706,7 @@ func (s *PriceMigrationService) Preview(ctx context.Context, p billing.CreatePri
 			rail = &billing.PriceMigrationRailCounts{}
 			out.ByRail[g.Rail] = rail
 		}
-		if class, _ := moveOf(plan.sources[derefID(g.PriceID)], plan.target, g.PspID, models.Rail(g.Rail), models.CollectionPolicy(g.CollectionPolicy), g.HasRailReference, ""); class == moveBlocked {
+		if class, _ := moveOf(plan.sources[derefID(g.PriceID)], plan.target, g.PspID, models.Rail(g.Rail), models.CollectionPolicy(g.CollectionPolicy), g.HasRailReference, "", g.HasLiveAddons); class == moveBlocked {
 			out.Blocked += n
 			rail.RequiresAction += n
 		} else {
@@ -1088,7 +1092,7 @@ func (s *PriceMigrationService) view(ctx context.Context, m gen.BillingPriceMigr
 	}
 	for _, g := range groups {
 		n := int(g.Subscriptions)
-		class, _ := moveOf(sources[derefID(g.PriceID)], target, g.PspID, models.Rail(g.Rail), models.CollectionPolicy(g.CollectionPolicy), g.HasRailReference, g.PushStatus)
+		class, _ := moveOf(sources[derefID(g.PriceID)], target, g.PspID, models.Rail(g.Rail), models.CollectionPolicy(g.CollectionPolicy), g.HasRailReference, g.PushStatus, g.HasLiveAddons)
 		switch {
 		case class == moveBlocked:
 			if m.CanceledAt == nil {

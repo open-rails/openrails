@@ -444,6 +444,8 @@ func (s *Collector) engineUpgradeRefusal(ctx context.Context, err error, sub *mo
 	switch {
 	case errors.As(err, &typed):
 		return err
+	case errors.Is(err, subscriptions.ErrSubscriptionItemCadenceMismatch):
+		return err
 	case errors.Is(err, subscriptions.ErrUpgradeRenewalDue):
 		return errTierChangeRenewalDue
 	case errors.Is(err, subscriptions.ErrUpgradeReplacedChanged):

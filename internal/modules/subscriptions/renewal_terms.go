@@ -492,6 +492,10 @@ func preparePreTaxRenewalTerms(ctx context.Context, d *db.DB, sub *models.Subscr
 				if itemPrice.Currency != terms.Currency {
 					return terms, nil, nil, fmt.Errorf("renewal item %s currency %s mismatches subscription currency %s", it.ID, itemPrice.Currency, terms.Currency)
 				}
+				if !SamePriceCadence(price, itemPrice) {
+					return terms, nil, nil, fmt.Errorf("%w: renewal item %s cadence %q mismatches renewal price %s cadence %q",
+						ErrSubscriptionItemCadenceMismatch, it.ID, PriceCadence(itemPrice), price.PublicID, PriceCadence(price))
+				}
 				itemProd, err := products.GetByID(ctx, itemPrice.ProductID)
 				if err != nil {
 					return terms, nil, nil, fmt.Errorf("prepare renewal item %s product: %w", it.ID, err)
