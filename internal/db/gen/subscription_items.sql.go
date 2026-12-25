@@ -243,6 +243,30 @@ func (q *Queries) HasCustomerLiveSubscriptionItemConflict(ctx context.Context, a
 	return column_1, err
 }
 
+const hasLiveSubscriptionAddons = `-- name: HasLiveSubscriptionAddons :one
+SELECT EXISTS (
+    SELECT 1
+    FROM billing.subscription_items
+    WHERE merchant_id = $1::uuid
+      AND subscription_id = $2::uuid
+      AND NOT is_primary
+      AND removed_at IS NULL
+      AND NOT pending_remove
+)::boolean
+`
+
+type HasLiveSubscriptionAddonsParams struct {
+	MerchantID     uuid.UUID
+	SubscriptionID uuid.UUID
+}
+
+func (q *Queries) HasLiveSubscriptionAddons(ctx context.Context, arg HasLiveSubscriptionAddonsParams) (bool, error) {
+	row := q.db.QueryRow(ctx, hasLiveSubscriptionAddons, arg.MerchantID, arg.SubscriptionID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const insertSubscriptionItemChange = `-- name: InsertSubscriptionItemChange :exec
 INSERT INTO billing.subscription_changes (
     merchant_id, subscription_id, subscription_item_id, kind, occurred_at,

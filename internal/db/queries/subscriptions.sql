@@ -796,7 +796,16 @@ LIMIT sqlc.arg(row_limit)::int;
 -- name: CountPriceCohort :many
 -- A preview of a price migration: the prices' subscribers still billing (or
 -- still being dunned), grouped by what decides each one's move.
-SELECT sub.price_id, sub.rail, sub.collection_policy, sub.psp_id, (sub.rail_subscription_id IS NOT NULL)::boolean AS has_rail_reference, count(*) AS subscriptions
+SELECT sub.price_id, sub.rail, sub.collection_policy, sub.psp_id, (sub.rail_subscription_id IS NOT NULL)::boolean AS has_rail_reference,
+       EXISTS (
+           SELECT 1 FROM billing.subscription_items si
+           WHERE si.merchant_id = sub.merchant_id
+             AND si.subscription_id = sub.id
+             AND NOT si.is_primary
+             AND si.removed_at IS NULL
+             AND NOT si.pending_remove
+       )::boolean AS has_live_addons,
+       count(*) AS subscriptions
 FROM billing.subscriptions sub
 WHERE sub.merchant_id = sqlc.arg(merchant_id)::uuid AND sub.price_id = ANY(sqlc.arg(price_ids)::uuid[])
   AND sub.status IN ('active', 'past_due')
@@ -804,7 +813,7 @@ WHERE sub.merchant_id = sqlc.arg(merchant_id)::uuid AND sub.price_id = ANY(sqlc.
   AND NOT EXISTS (SELECT 1 FROM billing.psp_reads pr WHERE pr.merchant_id = sub.merchant_id AND pr.subscription_id = sub.id AND 'unverified' = ANY(pr.reasons))
   AND NOT sub.cancel_at_period_end
   AND sub.deleted_at IS NULL
-GROUP BY 1, 2, 3, 4, 5;
+GROUP BY 1, 2, 3, 4, 5, 6;
 
 -- name: GetInitialMembershipForUpdate :one
 -- Accepted completion must see tombstones so it never resurrects a membership.

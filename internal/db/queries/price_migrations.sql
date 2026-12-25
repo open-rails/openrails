@@ -91,7 +91,15 @@ ORDER BY p.id;
 -- status ('' when none was queued). A price is the source of at most one
 -- live rule.
 SELECT s.id AS subscription_id, sqlc.embed(m), COALESCE(i.status, '')::text AS push_status,
-       n.recorded_at AS notice_recorded_at
+       n.recorded_at AS notice_recorded_at,
+       EXISTS (
+           SELECT 1 FROM billing.subscription_items si
+           WHERE si.merchant_id = s.merchant_id
+             AND si.subscription_id = s.id
+             AND NOT si.is_primary
+             AND si.removed_at IS NULL
+             AND NOT si.pending_remove
+       )::boolean AS has_live_addons
 FROM billing.subscriptions s
 JOIN billing.prices p ON p.merchant_id = s.merchant_id AND p.id = s.price_id
 JOIN billing.price_migrations m ON m.merchant_id = s.merchant_id AND m.canceled_at IS NULL AND m.created_at >= s.created_at
@@ -111,7 +119,16 @@ WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid AND s.id = ANY(sqlc.arg(subscr
 -- move: the source, what bills it, its push and whether a change of its own
 -- is pending.
 SELECT s.price_id, s.rail, s.collection_policy, s.psp_id, (s.rail_subscription_id IS NOT NULL)::boolean AS has_rail_reference,
-       COALESCE(i.status, '')::text AS push_status, count(*) AS subscriptions
+       COALESCE(i.status, '')::text AS push_status,
+       EXISTS (
+           SELECT 1 FROM billing.subscription_items si
+           WHERE si.merchant_id = s.merchant_id
+             AND si.subscription_id = s.id
+             AND NOT si.is_primary
+             AND si.removed_at IS NULL
+             AND NOT si.pending_remove
+       )::boolean AS has_live_addons,
+       count(*) AS subscriptions
 FROM billing.price_migrations m
 JOIN billing.prices p ON p.merchant_id = m.merchant_id
   AND (p.id = m.from_price_id
@@ -124,7 +141,7 @@ JOIN billing.subscriptions s ON s.merchant_id = p.merchant_id AND s.price_id = p
 LEFT JOIN billing.actions i ON i.merchant_id = s.merchant_id
   AND i.idempotency_key = 'price_migration_push:' || m.id::text || ':' || s.id::text
 WHERE m.merchant_id = sqlc.arg(merchant_id)::uuid AND m.id = sqlc.arg(id)::uuid
-GROUP BY 1, 2, 3, 4, 5, 6;
+GROUP BY 1, 2, 3, 4, 5, 6, 7;
 
 -- name: CountAppliedMigrationMoves :one
 SELECT count(DISTINCT subscription_id) FROM billing.subscription_changes

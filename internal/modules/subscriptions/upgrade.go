@@ -86,6 +86,20 @@ func qualifyReplacedMembership(ctx context.Context, d *db.DB, sub *models.Subscr
 		}
 		return err
 	}
+	if terms.PriceID != sub.PriceID {
+		q := d.Gen(ctx)
+		currentPrice, err := q.GetPriceByID(ctx, gen.GetPriceByIDParams{MerchantID: sub.MerchantID, ID: sub.PriceID})
+		if err != nil {
+			return err
+		}
+		targetPrice, err := q.GetPriceByID(ctx, gen.GetPriceByIDParams{MerchantID: sub.MerchantID, ID: terms.PriceID})
+		if err != nil {
+			return err
+		}
+		if err := refusePrimaryCadenceChangeWithAddons(ctx, q, sub.MerchantID, sub.ID, &currentPrice, &targetPrice); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 

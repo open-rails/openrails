@@ -35,6 +35,7 @@ func TestSubscriptionItems(t *testing.T) {
 	t.Run("provider-stripe-converge-multi-item-add-drop-unmapped-and-duplicate", testProviderStripeConvergeMultiItem)
 	t.Run("provider-stripe-observed-multi-line-renewal-invoice", testProviderStripeObservedMultiLineInvoice)
 	t.Run("provider-stripe-outbound-items-crud-preview-and-readonly-staging", testProviderStripeOutboundItemsCRUDAndReadOnly)
+	t.Run("OR-J18-S205/primary-cadence-change-refused-with-live-addon", testPrimaryCadenceChangeRefusedWithLiveAddon)
 }
 
 func collectSubItems(t *testing.T, client *openrails.Client, subID billing.SubscriptionID) []billing.SubscriptionItem {
@@ -1861,4 +1862,375 @@ func testProviderStripeOutboundItemsCRUDAndReadOnly(t *testing.T) {
 	require.True(t, entArmed.Entitlements["out:addon3"])
 	require.NotNil(t, entArmed.Quantities["out:addon3"])
 	require.Equal(t, 2, *entArmed.Quantities["out:addon3"])
+}
+
+func testPrimaryCadenceChangeRefusedWithLiveAddon(t *testing.T) {
+	a, provider := newPaymentWorld(t)
+	jan1 := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	a.clock.advanceTo(jan1)
+
+	aliceID, err := billing.ParseCustomerID(a.alice.ID)
+	require.NoError(t, err)
+	bobID, err := billing.ParseCustomerID(a.bob.ID)
+	require.NoError(t, err)
+
+	tierGroup := ptr("cadence-tiers")
+	_, starterMonthly := createItemCatalogProductPrice(t, a.alpha, "cad-starter-mo", "Starter Monthly", "USD", 20_000_000, nil, ptr(1), nil, tierGroup, 1, []string{"cad:starter"}, nil)
+	_, proMonthly := createItemCatalogProductPrice(t, a.alpha, "cad-pro-mo", "Pro Monthly", "USD", 40_000_000, nil, ptr(1), nil, tierGroup, 2, []string{"cad:pro_mo"}, nil)
+	_, proYearly := createItemCatalogProductPrice(t, a.alpha, "cad-pro-yr", "Pro Yearly", "USD", 200_000_000, nil, ptr(12), nil, tierGroup, 2, []string{"cad:pro"}, nil)
+	_, addonMonthly := createItemCatalogProductPrice(t, a.alpha, "cad-addon-mo", "Monthly Add-on", "USD", 10_000_000, nil, ptr(1), nil, nil, 0, []string{"cad:addon_mo"}, nil)
+	_, addonYearly := createItemCatalogProductPrice(t, a.alpha, "cad-addon-yr", "Yearly Add-on", "USD", 120_000_000, nil, ptr(12), nil, nil, 0, []string{"cad:addon_yr"}, nil)
+	addonDualProd, addonDualYr := createItemCatalogProductPrice(t, a.alpha, "cad-addon-dual", "Dual Add-on", "USD", 120_000_000, nil, ptr(12), nil, nil, 0, []string{"cad:addon_dual"}, nil)
+	addonDualMo, err := invoke[*billing.Price](t.Context(), a.alpha, "CreatePrice", billing.CreatePriceParams{
+		ProductID: addonDualProd.ID,
+		Key:       "monthly",
+		Currency:  "USD",
+		Kind:      "fixed",
+		FixedPriceTerms: &billing.FixedPriceTerms{
+			UnitAmount:            decUSD(10_000_000),
+			BillingIntervalMonths: ptr(1),
+		},
+	})
+	require.NoError(t, err)
+
+	assertHTTPConflictCadence := func(status int, raw []byte, label string) {
+		t.Helper()
+		require.Equal(t, http.StatusConflict, status, "%s: expected 409, got %d body=%s", label, status, string(raw))
+		var env struct {
+			Error struct {
+				Code billing.ErrorCode `json:"code"`
+			} `json:"error"`
+		}
+		require.NoError(t, json.Unmarshal(raw, &env), "%s: body=%s", label, string(raw))
+		require.Equal(t, billing.CodeSubscriptionItemCadenceMismatch, env.Error.Code, "%s: body=%s", label, string(raw))
+	}
+
+	optionPriceIDs := func(raw []byte) []billing.PriceID {
+		t.Helper()
+		var page billing.ListPage[billing.SubscriptionChangeOption]
+		require.NoError(t, json.Unmarshal(raw, &page), string(raw))
+		out := make([]billing.PriceID, 0, len(page.Items))
+		for _, opt := range page.Items {
+			out = append(out, opt.Price.ID)
+		}
+		return out
+	}
+
+	// --- Case 1: Monthly plan + Monthly Add-on refuses Monthly -> Yearly everywhere ---
+	aliceTok := provider.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})
+	status, raw := a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.aliceToken, billing.CreateMyCheckoutSessionParams{
+		Lines:         []billing.LineParams{{PriceID: starterMonthly.ID}},
+		ExpectedTotal: ptr(decUSD(20_000_000)),
+		Reusable:      ptr(true),
+		Payment:       &billing.PaymentParams{Token: aliceTok},
+	}, map[string]string{"Idempotency-Key": "cad-alice-init"})
+	require.Equal(t, http.StatusCreated, status, string(raw))
+	aliceInitInv := paidCheckoutInvoiceOf(t, a.alpha, raw)
+	aliceSubID := *aliceInitInv.Lines[0].SubscriptionID
+
+	aliceAddon, err := a.alpha.Subscriptions().CreateItem(t.Context(), aliceSubID, billing.AddSubscriptionItemParams{
+		PriceID:           addonMonthly.ID,
+		ProrationBehavior: "none",
+		Reason:            "attach monthly add-on",
+	}, openrails.WithIdempotencyKey("cad-alice-addon"))
+	require.NoError(t, err)
+	require.Equal(t, "succeeded", aliceAddon.Status)
+
+	aliceItems := collectSubItems(t, a.alpha, aliceSubID)
+	require.Len(t, aliceItems, 2)
+	alicePrimaryItemID := aliceItems[0].ID
+
+	// Customer and staff /change/options keep same-cadence Pro Monthly and omit Pro Yearly.
+	status, raw = a.request(t, http.MethodGet, "/v1/me/subscriptions/"+aliceSubID.String()+"/change/options", a.aliceToken, nil)
+	require.Equal(t, http.StatusOK, status, string(raw))
+	custOpts := optionPriceIDs(raw)
+	require.Contains(t, custOpts, proMonthly.ID)
+	require.NotContains(t, custOpts, proYearly.ID)
+
+	staffOpts, err := invoke[*billing.ListPage[billing.SubscriptionChangeOption]](t.Context(), a.alpha, "ListSubscriptionChangeOptions", aliceSubID)
+	require.NoError(t, err)
+	var staffOptIDs []billing.PriceID
+	for _, opt := range staffOpts.Items {
+		staffOptIDs = append(staffOptIDs, opt.Price.ID)
+	}
+	require.Contains(t, staffOptIDs, proMonthly.ID)
+	require.NotContains(t, staffOptIDs, proYearly.ID)
+
+	// Preview, change (customer + staff), and primary item PATCH all refuse 409 subscription_item_cadence_mismatch.
+	status, raw = a.request(t, http.MethodPost, "/v1/me/subscriptions/"+aliceSubID.String()+"/change/preview", a.aliceToken, map[string]any{
+		"price_id": proYearly.ID,
+	})
+	assertHTTPConflictCadence(status, raw, "customer preview monthly->yearly with add-on")
+
+	status, raw = a.request(t, http.MethodPost, "/v1/me/subscriptions/"+aliceSubID.String()+"/change", a.aliceToken, map[string]any{
+		"price_id": proYearly.ID,
+	}, map[string]string{"Idempotency-Key": "cad-alice-upgrade-refused"})
+	assertHTTPConflictCadence(status, raw, "customer change monthly->yearly with add-on")
+
+	_, err = invoke[*billing.SubscriptionChangePreview](t.Context(), a.alpha, "PreviewSubscriptionChange", aliceSubID, billing.ChangeSubscriptionParams{
+		PriceID: &proYearly.ID,
+	})
+	assertStatusErrorCode(t, err, http.StatusConflict, billing.CodeSubscriptionItemCadenceMismatch)
+
+	_, err = invoke[*billing.SubscriptionChange](t.Context(), a.alpha, "ChangeSubscription", "cad-alice-staff-upgrade-refused", aliceSubID, billing.ChangeSubscriptionParams{
+		PriceID: &proYearly.ID,
+		Reason:  "staff cadence upgrade attempt",
+	})
+	assertStatusErrorCode(t, err, http.StatusConflict, billing.CodeSubscriptionItemCadenceMismatch)
+
+	status, raw = a.request(t, http.MethodPatch, "/v1/me/subscriptions/"+aliceSubID.String()+"/items/"+alicePrimaryItemID.String(), a.aliceToken, map[string]any{
+		"price_id": proYearly.ID,
+	}, map[string]string{"Idempotency-Key": "cad-alice-patch-primary-refused"})
+	assertHTTPConflictCadence(status, raw, "customer primary item PATCH monthly->yearly with add-on")
+
+	_, err = a.alpha.Subscriptions().UpdateItem(t.Context(), aliceSubID, alicePrimaryItemID, billing.UpdateSubscriptionItemParams{
+		PriceID: &proYearly.ID,
+		Reason:  "staff primary item PATCH attempt",
+	}, openrails.WithIdempotencyKey("cad-alice-staff-patch-primary-refused"))
+	assertStatusErrorCode(t, err, http.StatusConflict, billing.CodeSubscriptionItemCadenceMismatch)
+
+	// Price migration from Starter Monthly -> Pro Yearly blocks Alice while her add-on is live.
+	migParams := billing.CreatePriceMigrationParams{
+		FromPriceID:            starterMonthly.ID,
+		ToPriceID:              proYearly.ID,
+		AcknowledgeShortNotice: true,
+		ArchiveSource:          ptr(false),
+	}
+	migPreview, err := invoke[*billing.PriceMigrationPreview](t.Context(), a.alpha, "PreviewPriceMigration", migParams)
+	require.NoError(t, err)
+	require.Equal(t, 1, migPreview.Blocked)
+	require.Zero(t, migPreview.Scheduled)
+
+	migration, err := a.alpha.Catalog().Migrate(t.Context(), migParams)
+	require.NoError(t, err)
+	require.Equal(t, 1, migration.Blocked)
+	require.Zero(t, migration.Scheduled)
+
+	// --- Case 2: Yearly plan + Yearly Add-on refuses Yearly -> Monthly, and pending cadence change refuses new add-ons ---
+	bobTok := provider.core.NewPaymentMethod(stripemock.Card{Brand: "visa", Last4: "4242"})
+	status, raw = a.request(t, http.MethodPost, "/v1/me/checkout-sessions", a.bobToken, billing.CreateMyCheckoutSessionParams{
+		Lines:         []billing.LineParams{{PriceID: proYearly.ID}},
+		ExpectedTotal: ptr(decUSD(200_000_000)),
+		Reusable:      ptr(true),
+		Payment:       &billing.PaymentParams{Token: bobTok},
+	}, map[string]string{"Idempotency-Key": "cad-bob-init"})
+	require.Equal(t, http.StatusCreated, status, string(raw))
+	bobInitInv := paidCheckoutInvoiceOf(t, a.alpha, raw)
+	bobSubID := *bobInitInv.Lines[0].SubscriptionID
+
+	bobAddon, err := a.alpha.Subscriptions().CreateItem(t.Context(), bobSubID, billing.AddSubscriptionItemParams{
+		PriceID:           addonYearly.ID,
+		ProrationBehavior: "none",
+		Reason:            "attach yearly add-on",
+	}, openrails.WithIdempotencyKey("cad-bob-addon"))
+	require.NoError(t, err)
+	require.Equal(t, "succeeded", bobAddon.Status)
+
+	bobItems := collectSubItems(t, a.alpha, bobSubID)
+	require.Len(t, bobItems, 2)
+	bobPrimaryItemID := bobItems[0].ID
+
+	status, raw = a.request(t, http.MethodGet, "/v1/me/subscriptions/"+bobSubID.String()+"/change/options", a.bobToken, nil)
+	require.Equal(t, http.StatusOK, status, string(raw))
+	bobOpts := optionPriceIDs(raw)
+	require.NotContains(t, bobOpts, starterMonthly.ID)
+	require.NotContains(t, bobOpts, proMonthly.ID)
+
+	status, raw = a.request(t, http.MethodPost, "/v1/me/subscriptions/"+bobSubID.String()+"/change", a.bobToken, map[string]any{
+		"price_id": starterMonthly.ID,
+	}, map[string]string{"Idempotency-Key": "cad-bob-downgrade-refused"})
+	assertHTTPConflictCadence(status, raw, "customer scheduled downgrade yearly->monthly with add-on")
+
+	status, raw = a.request(t, http.MethodPatch, "/v1/me/subscriptions/"+bobSubID.String()+"/items/"+bobPrimaryItemID.String(), a.bobToken, map[string]any{
+		"price_id": starterMonthly.ID,
+	}, map[string]string{"Idempotency-Key": "cad-bob-patch-primary-refused"})
+	assertHTTPConflictCadence(status, raw, "customer primary item PATCH yearly->monthly with add-on")
+
+	// Bob schedules his yearly add-on's removal at period end: the add-on no
+	// longer renews, so the scheduled downgrade to Starter Monthly succeeds.
+	status, raw = a.request(t, http.MethodDelete, "/v1/me/subscriptions/"+bobSubID.String()+"/items/"+bobAddon.ItemID.String()+"?effective=period_end", a.bobToken, nil, map[string]string{"Idempotency-Key": "cad-bob-remove-addon"})
+	require.Equal(t, http.StatusOK, status, string(raw))
+
+	status, raw = a.request(t, http.MethodPost, "/v1/me/subscriptions/"+bobSubID.String()+"/change", a.bobToken, map[string]any{
+		"price_id": starterMonthly.ID,
+	}, map[string]string{"Idempotency-Key": "cad-bob-downgrade-ok"})
+	require.Equal(t, http.StatusOK, status, string(raw))
+	var bobDng billing.SubscriptionChange
+	require.NoError(t, json.Unmarshal(raw, &bobDng))
+	require.Equal(t, "period_end", bobDng.Effective)
+
+	// While Bob's yearly->monthly change is pending, adding either a yearly or monthly add-on is refused.
+	_, err = a.alpha.Subscriptions().CreateItem(t.Context(), bobSubID, billing.AddSubscriptionItemParams{
+		PriceID:           addonYearly.ID,
+		ProrationBehavior: "none",
+		Reason:            "yearly add-on while monthly change pending",
+	}, openrails.WithIdempotencyKey("cad-bob-addon-yr-pending-refused"))
+	assertStatusErrorCode(t, err, http.StatusConflict, billing.CodeSubscriptionItemCadenceMismatch)
+
+	_, err = a.alpha.Subscriptions().CreateItem(t.Context(), bobSubID, billing.AddSubscriptionItemParams{
+		PriceID:           addonMonthly.ID,
+		ProrationBehavior: "none",
+		Reason:            "monthly add-on while still on yearly primary",
+	}, openrails.WithIdempotencyKey("cad-bob-addon-mo-pending-refused"))
+	assertStatusErrorCode(t, err, http.StatusConflict, billing.CodeSubscriptionItemCadenceMismatch)
+
+	// --- Advance to Feb 1: Alice's blocked price migration keeps her on Starter Monthly + Monthly Add-on ---
+	fleet := quietFleet(t, a.world)
+	feb1 := time.Date(2027, 2, 1, 0, 0, 0, 0, time.UTC)
+	a.clock.advanceTo(feb1.Add(time.Minute))
+	runRegistered(t, fleet, "openrails.billing_pass", 1)
+
+	eventually(t, func() bool {
+		cur, gerr := a.alpha.Subscriptions().Get(t.Context(), aliceSubID)
+		return gerr == nil && cur.CurrentPeriodStartsAt != nil && cur.CurrentPeriodStartsAt.Equal(feb1)
+	}, 20*time.Second, 25*time.Millisecond, "Alice's monthly renewal must settle on Starter Monthly")
+
+	aliceAfterFeb, err := a.alpha.Subscriptions().Get(t.Context(), aliceSubID)
+	require.NoError(t, err)
+	require.Equal(t, starterMonthly.ID, *aliceAfterFeb.PriceID)
+
+	migChanges, _ := migrationHistory(t, a.alpha, aliceSubID)
+	require.Len(t, migChanges, 1)
+	require.Equal(t, "price_migration_blocked", migChanges[0].Kind)
+	require.Equal(t, string(billing.CodeSubscriptionItemCadenceMismatch), migChanges[0].Decision)
+	require.Equal(t, migration.ID, *migChanges[0].PriceMigrationID)
+
+	_, err = invoke[*billing.PriceMigrationCancel](t.Context(), a.alpha, "CancelPriceMigration", migration.ID)
+	require.NoError(t, err)
+
+	// --- Remove Alice's add-on: upgrade to Pro Yearly succeeds and renews at Pro Yearly only ---
+	_, err = a.alpha.Subscriptions().DeleteItem(t.Context(), aliceSubID, *aliceAddon.ItemID, billing.RemoveSubscriptionItemParams{
+		Effective: "now",
+		Reason:    "remove add-on before yearly upgrade",
+	}, openrails.WithIdempotencyKey("cad-alice-remove-addon"))
+	require.NoError(t, err)
+
+	status, raw = a.request(t, http.MethodGet, "/v1/me/subscriptions/"+aliceSubID.String()+"/change/options", a.aliceToken, nil)
+	require.Equal(t, http.StatusOK, status, string(raw))
+	require.Contains(t, optionPriceIDs(raw), proYearly.ID)
+
+	status, raw = a.request(t, http.MethodPost, "/v1/me/subscriptions/"+aliceSubID.String()+"/change", a.aliceToken, map[string]any{
+		"price_id": proYearly.ID,
+	}, map[string]string{"Idempotency-Key": "cad-alice-upgrade-ok"})
+	require.Equal(t, http.StatusOK, status, string(raw))
+	var aliceUpg billing.SubscriptionChange
+	require.NoError(t, json.Unmarshal(raw, &aliceUpg))
+	require.Equal(t, "succeeded", aliceUpg.Status)
+	require.Equal(t, "now", aliceUpg.Effective)
+
+	aliceYearlySub, err := a.alpha.Subscriptions().Get(t.Context(), aliceSubID)
+	require.NoError(t, err)
+	require.Equal(t, proYearly.ID, *aliceYearlySub.PriceID)
+	aliceYearlyDue := *aliceYearlySub.CurrentPeriodEndsAt
+
+	// Renew Bob cleanly on Jan 1, 2028 (downgrades to Starter Monthly, $20 only), then cancel Bob so only Alice renews in 2029.
+	jan1Next := time.Date(2028, 1, 1, 0, 0, 0, 0, time.UTC)
+	a.clock.advanceTo(jan1Next.Add(time.Minute))
+	runRegistered(t, fleet, "openrails.billing_pass", 1)
+	eventually(t, func() bool {
+		cur, gerr := a.alpha.Subscriptions().Get(t.Context(), bobSubID)
+		return gerr == nil && cur.CurrentPeriodStartsAt != nil && cur.CurrentPeriodStartsAt.Equal(jan1Next)
+	}, 20*time.Second, 25*time.Millisecond, "Bob's scheduled downgrade renewal must settle")
+	bobInvs, err := invoke[*billing.ListPage[billing.Invoice]](t.Context(), a.alpha, "ListInvoices", billing.InvoiceListParams{CustomerID: bobID})
+	require.NoError(t, err)
+	var bobRen *billing.Invoice
+	for i := range bobInvs.Items {
+		inv := &bobInvs.Items[i]
+		if inv.Origin == "subscription" && inv.Renewal != nil && inv.Renewal.PeriodStartsAt.Equal(jan1Next) {
+			bobRen = inv
+			break
+		}
+	}
+	require.NotNil(t, bobRen)
+	require.Equal(t, decUSD(20_000_000), bobRen.Total)
+	require.Len(t, bobRen.Lines, 1)
+	require.Equal(t, starterMonthly.ID, *bobRen.Lines[0].PriceID)
+	_, err = a.alpha.Subscriptions().Cancel(t.Context(), bobSubID, billing.CancelSubscriptionParams{RevokeAccess: true})
+	require.NoError(t, err)
+
+	// Renew Alice on Feb 1, 2028: bills Pro Yearly ($200) ONLY.
+	a.clock.advanceTo(aliceYearlyDue.Add(time.Minute))
+	runRegistered(t, fleet, "openrails.billing_pass", 1)
+	eventually(t, func() bool {
+		cur, gerr := a.alpha.Subscriptions().Get(t.Context(), aliceSubID)
+		return gerr == nil && cur.CurrentPeriodStartsAt != nil && cur.CurrentPeriodStartsAt.Equal(aliceYearlyDue)
+	}, 20*time.Second, 25*time.Millisecond, "Alice's yearly renewal must settle")
+
+	aliceInvs, err := invoke[*billing.ListPage[billing.Invoice]](t.Context(), a.alpha, "ListInvoices", billing.InvoiceListParams{CustomerID: aliceID})
+	require.NoError(t, err)
+	var aliceRen *billing.Invoice
+	for i := range aliceInvs.Items {
+		inv := &aliceInvs.Items[i]
+		if inv.Origin == "subscription" && inv.Renewal != nil && inv.Renewal.PeriodStartsAt.Equal(aliceYearlyDue) {
+			aliceRen = inv
+			break
+		}
+	}
+	require.NotNil(t, aliceRen, "expected Alice's yearly renewal invoice")
+	require.Equal(t, decUSD(200_000_000), aliceRen.Total)
+	require.Len(t, aliceRen.Lines, 1)
+	require.Equal(t, proYearly.ID, *aliceRen.Lines[0].PriceID)
+	require.NotNil(t, aliceRen.Lines[0].BillingIntervalMonths)
+	require.Equal(t, 12, *aliceRen.Lines[0].BillingIntervalMonths)
+
+	// --- Case 3: Renewal guard holds renewal and raises one incident on a mismatched live add-on ---
+	dualAdded, err := a.alpha.Subscriptions().CreateItem(t.Context(), aliceSubID, billing.AddSubscriptionItemParams{
+		PriceID:           addonDualYr.ID,
+		ProrationBehavior: "none",
+		Reason:            "attach yearly add-on before simulating legacy mismatch",
+	}, openrails.WithIdempotencyKey("cad-alice-dual-addon"))
+	require.NoError(t, err)
+	require.Equal(t, "succeeded", dualAdded.Status)
+
+	// Simulate a pre-existing mismatched add-on row (monthly price on yearly subscription).
+	_, err = a.world.pool.Exec(t.Context(),
+		"UPDATE "+pgx.Identifier{a.world.schema, "subscription_items"}.Sanitize()+
+			" SET price_id = (SELECT id FROM "+pgx.Identifier{a.world.schema, "prices"}.Sanitize()+
+			" WHERE merchant_id = $1 AND public_id = $2)"+
+			" WHERE merchant_id = $1 AND id = $3",
+		a.alpha.MerchantID().UUID(), addonDualMo.ID.String(), dualAdded.ItemID.UUID())
+	require.NoError(t, err)
+
+	aliceBeforeGuard, err := a.alpha.Subscriptions().Get(t.Context(), aliceSubID)
+	require.NoError(t, err)
+	guardDue := *aliceBeforeGuard.CurrentPeriodEndsAt
+
+	// Advance past due and run two billing passes: renewal is held and exactly one renewal.stalled incident is open.
+	a.clock.advanceTo(guardDue.Add(time.Minute))
+	runRegistered(t, fleet, "openrails.billing_pass", 1)
+	runRegistered(t, fleet, "openrails.billing_pass", 1)
+
+	aliceHeld, err := a.alpha.Subscriptions().Get(t.Context(), aliceSubID)
+	require.NoError(t, err)
+	sameInstant(t, guardDue, *aliceHeld.CurrentPeriodEndsAt)
+
+	aliceInvsHeld, err := invoke[*billing.ListPage[billing.Invoice]](t.Context(), a.alpha, "ListInvoices", billing.InvoiceListParams{CustomerID: aliceID})
+	require.NoError(t, err)
+	for i := range aliceInvsHeld.Items {
+		inv := &aliceInvsHeld.Items[i]
+		if inv.Origin == "subscription" && inv.Renewal != nil {
+			require.False(t, inv.Renewal.PeriodStartsAt.Equal(guardDue), "held renewal must not open or bill an invoice")
+		}
+	}
+
+	stalled := incidentsOf(t, a.alpha, incidents.RenewalStalled, incidents.RenewalRefused, billing.IncidentOpen)
+	require.Len(t, stalled, 1, "mismatched add-on must raise exactly one open renewal.stalled incident")
+	require.Equal(t, int64(1), stalled[0].OpenItems)
+
+	// Removing the mismatched add-on lets the next billing pass renew cleanly and clears the incident.
+	_, err = a.world.pool.Exec(t.Context(),
+		"UPDATE "+pgx.Identifier{a.world.schema, "subscription_items"}.Sanitize()+
+			" SET removed_at = $3, updated_at = $3 WHERE merchant_id = $1 AND id = $2",
+		a.alpha.MerchantID().UUID(), dualAdded.ItemID.UUID(), a.clock.Now().UTC())
+	require.NoError(t, err)
+
+	runRegistered(t, fleet, "openrails.billing_pass", 1)
+	eventually(t, func() bool {
+		cur, gerr := a.alpha.Subscriptions().Get(t.Context(), aliceSubID)
+		return gerr == nil && cur.CurrentPeriodStartsAt != nil && cur.CurrentPeriodStartsAt.Equal(guardDue)
+	}, 20*time.Second, 25*time.Millisecond, "Alice's renewal must settle once mismatched add-on is removed")
+
+	eventually(t, func() bool {
+		return len(incidentsOf(t, a.alpha, incidents.RenewalStalled, incidents.RenewalRefused, billing.IncidentOpen)) == 0
+	}, 10*time.Second, 25*time.Millisecond, "renewal.stalled incident must clear after renewal succeeds")
 }

@@ -71,21 +71,21 @@ func TestMoveOfRefusesNonEngineCreditProductMigrations(t *testing.T) {
 	}
 
 	// Engine-owned subscriptions on Stripe and NMI renew at the target price and deliver its credit lot.
-	class, blocked := moveOf(source, target, uuid.Nil, models.RailStripe, models.CollectionPolicyEngine, false, "")
+	class, blocked := moveOf(source, target, uuid.Nil, models.RailStripe, models.CollectionPolicyEngine, false, "", false)
 	require.Equal(t, moveRenewal, class)
 	require.Empty(t, blocked)
 
-	class, blocked = moveOf(source, target, uuid.Nil, models.RailNMI, models.CollectionPolicyEngine, false, "")
+	class, blocked = moveOf(source, target, uuid.Nil, models.RailNMI, models.CollectionPolicyEngine, false, "", false)
 	require.Equal(t, moveRenewal, class)
 	require.Empty(t, blocked)
 
 	// Legacy NMI gateway schedules cannot deliver engine credit lots and are blocked.
-	class, blocked = moveOf(source, target, uuid.Nil, models.RailNMI, models.CollectionPolicyNMISchedule, true, "")
+	class, blocked = moveOf(source, target, uuid.Nil, models.RailNMI, models.CollectionPolicyNMISchedule, true, "", false)
 	require.Equal(t, moveBlocked, class)
 	require.Equal(t, migrationBlockedRailUserAction, blocked)
 
 	// Provider-owned Stripe schedules also cannot migrate onto a credit product.
-	class, blocked = moveOf(source, target, uuid.Nil, models.RailStripe, models.CollectionPolicyProvider, true, "")
+	class, blocked = moveOf(source, target, uuid.Nil, models.RailStripe, models.CollectionPolicyProvider, true, "", false)
 	require.Equal(t, moveBlocked, class)
 	require.Equal(t, migrationBlockedRailUserAction, blocked)
 }
@@ -93,9 +93,30 @@ func TestMoveOfRefusesNonEngineCreditProductMigrations(t *testing.T) {
 func TestMoveOfBlocksArchivedDestinationProduct(t *testing.T) {
 	source := &models.Price{Currency: "USD", Amount: 10_000_000, BillingIntervalHours: new(24)}
 	target := &models.Price{Currency: "USD", Amount: 20_000_000, BillingIntervalHours: new(24), Product: &models.Product{Archived: true}}
-	class, blocked := moveOf(source, target, uuid.Nil, models.RailNMI, models.CollectionPolicyEngine, false, "")
+	class, blocked := moveOf(source, target, uuid.Nil, models.RailNMI, models.CollectionPolicyEngine, false, "", false)
 	require.Equal(t, moveBlocked, class)
 	require.Equal(t, migrationBlockedTargetArchived, blocked)
+}
+
+func TestMoveOfBlocksEngineCadenceChangeWithLiveAddons(t *testing.T) {
+	monthly := &models.Price{Currency: "USD", Amount: 20_000_000, BillingIntervalMonths: new(1), Product: &models.Product{}}
+	monthlyNew := &models.Price{Currency: "USD", Amount: 25_000_000, BillingIntervalMonths: new(1), Product: &models.Product{}}
+	yearly := &models.Price{Currency: "USD", Amount: 200_000_000, BillingIntervalMonths: new(12), Product: &models.Product{}}
+
+	// Engine cadence change with live add-ons is blocked.
+	class, blocked := moveOf(monthly, yearly, uuid.Nil, models.RailStripe, models.CollectionPolicyEngine, false, "", true)
+	require.Equal(t, moveBlocked, class)
+	require.Equal(t, migrationBlockedItemCadenceMismatch, blocked)
+
+	// Without live add-ons, engine cadence change moves at renewal.
+	class, blocked = moveOf(monthly, yearly, uuid.Nil, models.RailStripe, models.CollectionPolicyEngine, false, "", false)
+	require.Equal(t, moveRenewal, class)
+	require.Empty(t, blocked)
+
+	// Same-cadence migration with live add-ons moves at renewal.
+	class, blocked = moveOf(monthly, monthlyNew, uuid.Nil, models.RailStripe, models.CollectionPolicyEngine, false, "", true)
+	require.Equal(t, moveRenewal, class)
+	require.Empty(t, blocked)
 }
 
 func TestMoveOfRequiresStripePricesOnTheSameAccount(t *testing.T) {
@@ -108,12 +129,12 @@ func TestMoveOfRequiresStripePricesOnTheSameAccount(t *testing.T) {
 	source := &models.Price{Currency: "USD", PSPLinks: link("price_source", account)}
 	target := &models.Price{Currency: "USD", Product: &models.Product{}, PSPLinks: link("price_target", other)}
 	for _, pspID := range []uuid.UUID{account, other} {
-		class, reason := moveOf(source, target, pspID, models.RailStripe, models.CollectionPolicyProvider, true, "")
+		class, reason := moveOf(source, target, pspID, models.RailStripe, models.CollectionPolicyProvider, true, "", false)
 		require.Equal(t, moveBlocked, class)
 		require.Equal(t, migrationBlockedMissingRailPrice, reason)
 	}
 	target.PSPLinks = link("price_target", account)
-	class, reason := moveOf(source, target, account, models.RailStripe, models.CollectionPolicyProvider, true, "")
+	class, reason := moveOf(source, target, account, models.RailStripe, models.CollectionPolicyProvider, true, "", false)
 	require.Equal(t, movePush, class)
 	require.Empty(t, reason)
 }
