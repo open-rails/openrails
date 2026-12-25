@@ -58,6 +58,8 @@ type SubscriptionConvergeEnqueuer struct {
 	Client *river.Client[pgx.Tx]
 	// Debounce overrides SubscriptionConvergeDebounce (tests); zero = default.
 	Debounce time.Duration
+	// Now is River's clock when injected in tests; nil uses real time.
+	Now func() time.Time
 }
 
 func NewSubscriptionConvergeEnqueuer(client *river.Client[pgx.Tx]) *SubscriptionConvergeEnqueuer {
@@ -71,7 +73,7 @@ func (e *SubscriptionConvergeEnqueuer) EnqueueSubscriptionConverge(ctx context.C
 	if req.PSPID == uuid.Nil {
 		return db.ErrNoPSPInContext
 	}
-	return jobargs.EnqueueWake(ctx, jobargs.WakeClient{River: e.Client}, SubscriptionConvergeArgs{
+	return jobargs.EnqueueWake(ctx, jobargs.WakeClient{River: e.Client, Clock: e.Now}, SubscriptionConvergeArgs{
 		MerchantID:            req.MerchantID,
 		PSPID:                 req.PSPID,
 		Rail:                  strings.ToLower(strings.TrimSpace(req.Rail)),

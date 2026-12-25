@@ -56,6 +56,7 @@ func TestClaimDueUnknownForPSPAndOperationQueries(t *testing.T) {
 
 	due1 := f.seedUnknownAction(t, "nmi", f.pspNMI, "card_sale", now.Add(-2*time.Minute), nil, nil)
 	due2 := f.seedUnknownAction(t, "nmi", f.pspNMI, TypeRefund, now.Add(-time.Minute), nil, nil)
+	due3 := f.seedUnknownAction(t, "nmi", f.pspNMI, "card_sale", now.Add(-30*time.Second), nil, nil)
 	futureTrigger := f.seedUnknownAction(t, "nmi", f.pspNMI, "card_sale", now.Add(10*time.Minute), nil, nil)
 	futureSibling := f.seedUnknownAction(t, "nmi", f.pspNMI, "card_sale", now.Add(10*time.Minute), nil, nil)
 	methodDel := f.seedUnknownAction(t, "nmi", f.pspNMI, TypeMethodDelete, now.Add(-3*time.Minute), nil, nil)
@@ -63,29 +64,35 @@ func TestClaimDueUnknownForPSPAndOperationQueries(t *testing.T) {
 	activeLease := now.Add(5 * time.Minute)
 	leased := f.seedUnknownAction(t, "nmi", f.pspNMI, "card_sale", now.Add(-2*time.Minute), nil, &activeLease)
 
-	// ClaimDueUnknownForPSP must return due actions + prioritized triggerID,
-	// excluding method_delete, future siblings, active leases, and other PSPs.
-	// With explicit futureTrigger and limit=2, it must claim futureTrigger first
-	// plus the oldest due action (due1).
-	claimed, err := f.store.ClaimDueUnknownForPSP(f.ctx, f.pspNMI, futureTrigger, now.Add(unknownBatchCoalesceWindow), DefaultLease, 2)
+	// ClaimDueUnknownForPSP must not claim a backed-off trigger whose
+	// next_attempt_at is past due_before; it claims due siblings instead and
+	// excludes method_delete, future siblings, active leases, and other PSPs.
+	claimed, err := f.store.ClaimDueUnknownForPSP(f.ctx, f.pspNMI, futureTrigger, now.Add(unknownBatchCoalesceWindow), DefaultLease, 1)
 	require.NoError(t, err)
 	claimedIDs := make([]uuid.UUID, 0, len(claimed))
 	for _, row := range claimed {
 		claimedIDs = append(claimedIDs, row.ID)
 	}
-	require.Len(t, claimedIDs, 2)
-	require.True(t, slices.Contains(claimedIDs, futureTrigger), "triggerID must be prioritized and claimed even past due_before")
-	require.True(t, slices.Contains(claimedIDs, due1), "oldest due sibling must be claimed")
+	require.Equal(t, []uuid.UUID{due1}, claimedIDs, "backed-off trigger must not be claimed; oldest due sibling is claimed instead")
+	require.False(t, slices.Contains(claimedIDs, futureTrigger), "backed-off triggerID must respect next_attempt_at")
 	require.False(t, slices.Contains(claimedIDs, methodDel), "method_delete must not be claimed by PSP batch verify")
 	require.False(t, slices.Contains(claimedIDs, futureSibling))
 	require.False(t, slices.Contains(claimedIDs, otherPSP))
 	require.False(t, slices.Contains(claimedIDs, leased))
 
-	// Next batch pass claims remaining due sibling (due2) and still excludes method_delete.
-	claimed2, err := f.store.ClaimDueUnknownForPSP(f.ctx, f.pspNMI, due2, now.Add(unknownBatchCoalesceWindow), DefaultLease, DefaultUnknownBatchLimit)
+	// A due triggerID is still prioritized ahead of older due siblings when
+	// row_limit truncates the batch.
+	claimed2, err := f.store.ClaimDueUnknownForPSP(f.ctx, f.pspNMI, due3, now.Add(unknownBatchCoalesceWindow), DefaultLease, 1)
 	require.NoError(t, err)
 	require.Len(t, claimed2, 1)
-	require.Equal(t, due2, claimed2[0].ID)
+	require.Equal(t, due3, claimed2[0].ID, "due triggerID must be prioritized ahead of older due siblings")
+
+	// Next batch pass claims remaining due sibling (due2) and still excludes
+	// future actions and method_delete.
+	claimed3, err := f.store.ClaimDueUnknownForPSP(f.ctx, f.pspNMI, due2, now.Add(unknownBatchCoalesceWindow), DefaultLease, DefaultUnknownBatchLimit)
+	require.NoError(t, err)
+	require.Len(t, claimed3, 1)
+	require.Equal(t, due2, claimed3[0].ID)
 
 	// ListOverdueProviderOperations and ListLiveProviderOperations must return
 	// live operations including method_delete (never 0 rows from <> ALL(NULL)).

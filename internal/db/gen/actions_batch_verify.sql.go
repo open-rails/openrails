@@ -22,9 +22,9 @@ WITH claimed AS MATERIALIZED (
       AND a.blocked_by IS NULL
       AND (a.dispatch_at IS NULL OR a.dispatch_at <= now())
       AND a.intent_type <> 'method_delete'
-      AND (a.id = $4::uuid OR a.next_attempt_at <= $5::timestamptz)
+      AND a.next_attempt_at <= $4::timestamptz
       AND (a.lease_expires_at IS NULL OR a.lease_expires_at <= now())
-    ORDER BY (a.id = $4::uuid) DESC, a.next_attempt_at, a.id
+    ORDER BY (a.id = $5::uuid) DESC, a.next_attempt_at, a.id
     LIMIT $6::int
     FOR UPDATE SKIP LOCKED
 )
@@ -42,8 +42,8 @@ type ClaimDueUnknownActionsForPSPParams struct {
 	LeaseSeconds float64
 	MerchantID   uuid.UUID
 	PspID        uuid.UUID
-	TriggerID    uuid.UUID
 	DueBefore    time.Time
+	TriggerID    uuid.UUID
 	RowLimit     int32
 }
 
@@ -55,8 +55,8 @@ func (q *Queries) ClaimDueUnknownActionsForPSP(ctx context.Context, arg ClaimDue
 		arg.LeaseSeconds,
 		arg.MerchantID,
 		arg.PspID,
-		arg.TriggerID,
 		arg.DueBefore,
+		arg.TriggerID,
 		arg.RowLimit,
 	)
 	if err != nil {

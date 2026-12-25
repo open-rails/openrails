@@ -28,13 +28,14 @@ const KindProviderObjectObserve = jobargs.KindProviderObjectObserve
 // on the enqueue-only River client.
 type ProviderObjectObserveEnqueuer struct {
 	Client *river.Client[pgx.Tx]
+	Now    func() time.Time
 }
 
 func (e ProviderObjectObserveEnqueuer) EnqueueProviderObjectObserve(ctx context.Context, req webhooks.ObserveRequest) error {
 	if req.MerchantID == uuid.Nil || req.PSPID == uuid.Nil || strings.TrimSpace(req.Ref) == "" {
 		return fmt.Errorf("observe %s: incomplete identity", req.Kind)
 	}
-	return jobargs.EnqueueWake(ctx, jobargs.WakeClient{River: e.Client}, jobargs.ProviderObjectObserveArgs{
+	return jobargs.EnqueueWake(ctx, jobargs.WakeClient{River: e.Client, Clock: e.Now}, jobargs.ProviderObjectObserveArgs{
 		MerchantID: req.MerchantID, PSPID: req.PSPID, ObjectKind: req.Kind, Ref: strings.TrimSpace(req.Ref), EventType: req.EventType,
 	}, 0)
 }

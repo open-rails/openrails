@@ -709,7 +709,17 @@ func (r *Runtime) BindRiverProducer(ctx context.Context) error {
 	defer r.riverCompositionMu.Unlock()
 	r.insertProducer, r.RiverProducer = producer, producer
 	r.DB.SetRiverJobInserter(producer)
+	r.DB.SetRiverClock(r.riverNow())
 	return nil
+}
+
+// riverNow returns the clock injected into River's clients, or nil in
+// production where River uses real time.
+func (r *Runtime) riverNow() func() time.Time {
+	if r == nil || r.riverTime == nil {
+		return nil
+	}
+	return r.riverTime.Now
 }
 
 // CheckoutOrigin is safe to read from provider posture hooks started
