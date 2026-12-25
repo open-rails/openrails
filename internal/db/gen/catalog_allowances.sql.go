@@ -678,6 +678,7 @@ WITH named AS (
         $6::timestamptz
     ) proj
     CROSS JOIN LATERAL (
+        -- Fence so access_revoked_at is evaluated once per item.
         SELECT proj.w_start,
                proj.w_end,
                (
@@ -695,6 +696,7 @@ WITH named AS (
             ORDER BY COALESCE(l.service_ends_at, o.period_ends_at, o.completed_at, o.created_at) DESC, o.created_at DESC, o.id DESC
             LIMIT 1
                ) AS access_revoked_at
+        OFFSET 0
     ) raw
     CROSS JOIN LATERAL (
         -- Engine grace is split at recorded policy changes.

@@ -85,6 +85,7 @@ CROSS JOIN LATERAL billing.project_sub_item_windows(
 {{- end }}
 {{- if eq .mode "interval" }}
 CROSS JOIN LATERAL (
+    -- Fence so access_revoked_at is evaluated once per item.
     SELECT proj.w_start,
            proj.w_end,
            (
@@ -96,6 +97,7 @@ CROSS JOIN LATERAL (
                )
                {{- template "latest_paid_invoice" . }}
            ) AS access_revoked_at
+    OFFSET 0
 ) raw
 {{- end }}
 CROSS JOIN LATERAL (
