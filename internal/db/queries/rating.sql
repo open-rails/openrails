@@ -100,6 +100,7 @@ FROM (
         sqlc.arg(until)::timestamptz
     ) proj
     CROSS JOIN LATERAL (
+        -- Fence so access_revoked_at is evaluated once per item.
         SELECT proj.w_start,
                proj.w_end,
                (
@@ -117,6 +118,7 @@ FROM (
             ORDER BY COALESCE(l.service_ends_at, o.period_ends_at, o.completed_at, o.created_at) DESC, o.created_at DESC, o.id DESC
             LIMIT 1
                ) AS access_revoked_at
+        OFFSET 0
     ) raw
     CROSS JOIN LATERAL (
         -- Engine grace is split at recorded policy changes.
@@ -167,6 +169,7 @@ FROM (
         SELECT COALESCE(o.period_starts_at, l.service_starts_at, s.started_at) AS line_start
     ) ls
     CROSS JOIN LATERAL (
+        -- Fence so derive_invoice_line_end is evaluated once per line.
         SELECT billing.derive_invoice_line_end(
             COALESCE(o.subscription_bill_kind, ''), ls.line_start, o.period_ends_at, l.service_ends_at,
             l.billing_interval_months, l.billing_interval_hours, l.access_duration_hours,
@@ -187,6 +190,7 @@ FROM (
                )))
                OR (sc.kind = 'item_updated' AND sc.subscription_item_id = l.subscription_item_id)
            )) AS superseded_at
+        OFFSET 0
     ) le
     CROSS JOIN LATERAL (
         SELECT LEAST(

@@ -39,6 +39,8 @@ services:
       - log_min_error_statement=error
       - -c
       - log_min_duration_statement=-1
+      - -c
+      - jit=off
     networks:
       - local-openrails
     healthcheck:
