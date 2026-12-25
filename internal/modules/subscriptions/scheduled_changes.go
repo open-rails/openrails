@@ -68,10 +68,16 @@ func ScheduleChange(ctx context.Context, d *db.DB, sub *models.Subscription, c N
 		return uuid.Nil, ErrUpgradeRenewalDue
 	}
 	q := d.Gen(ctx)
-	for _, priceID := range []uuid.UUID{sub.PriceID, c.PriceID} {
+	var currentPrice, targetPrice gen.BillingPrice
+	for i, priceID := range []uuid.UUID{sub.PriceID, c.PriceID} {
 		price, err := q.GetPriceByID(ctx, gen.GetPriceByIDParams{MerchantID: sub.MerchantID, ID: priceID})
 		if err != nil {
 			return uuid.Nil, err
+		}
+		if i == 0 {
+			currentPrice = price
+		} else {
+			targetPrice = price
 		}
 		product, err := q.GetProductByID(ctx, gen.GetProductByIDParams{MerchantID: sub.MerchantID, ID: price.ProductID})
 		if err != nil {
@@ -81,6 +87,9 @@ func ScheduleChange(ctx context.Context, d *db.DB, sub *models.Subscription, c N
 			return uuid.Nil, apperr.New(http.StatusConflict, billing.CodeSubscriptionChangeRefused,
 				"credit subscriptions cannot change plans or seats; cancel and purchase the new plan")
 		}
+	}
+	if err := refusePrimaryCadenceChangeWithAddons(ctx, q, sub.MerchantID, sub.ID, &currentPrice, &targetPrice); err != nil {
+		return uuid.Nil, err
 	}
 	if err := RefuseOwnedRebillTerms(ctx, d, sub); err != nil {
 		return uuid.Nil, err

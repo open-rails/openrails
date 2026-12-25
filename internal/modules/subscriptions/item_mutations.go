@@ -32,6 +32,7 @@ var (
 	ErrSubscriptionItemNotFound            = apperr.New(http.StatusNotFound, billing.CodeResourceNotFound, "subscription item not found").WithParam("item_id")
 	ErrSubscriptionMultiItemUnsupported    = apperr.New(http.StatusConflict, billing.CodeSubscriptionMultiItemUnsupportedOnRail, "multi-item mutations are only supported on engine-billed Stripe/NMI and provider-billed Stripe subscriptions")
 	ErrSubscriptionItemCadenceMismatch     = apperr.New(http.StatusConflict, billing.CodeSubscriptionItemCadenceMismatch, "item billing cadence must match the subscription's primary item")
+	ErrSubscriptionPrimaryCadenceMismatch  = apperr.New(http.StatusConflict, billing.CodeSubscriptionItemCadenceMismatch, "cannot change billing cadence while the subscription has add-on items; remove the add-on first")
 	ErrSubscriptionItemCannotRemovePrimary = apperr.New(http.StatusConflict, billing.CodeSubscriptionItemCannotRemovePrimary, "the primary subscription item cannot be removed; cancel the subscription or change its base plan instead")
 	ErrSubscriptionItemLimitExceeded       = apperr.New(http.StatusConflict, billing.CodeSubscriptionItemLimitExceeded, fmt.Sprintf("subscription cannot exceed %d live items", billing.MaxSubscriptionItems))
 	ErrSubscriptionItemCreditUnsupported   = apperr.New(http.StatusConflict, billing.CodeSubscriptionItemCreditUnsupported, "credit-granting products cannot be added or updated as subscription add-on items")
@@ -55,6 +56,76 @@ func ProviderStripeMultiItemSupported(sub *models.Subscription) bool {
 // Stripe/NMI or provider-billed Stripe).
 func MultiItemSupported(sub *models.Subscription) bool {
 	return EngineMultiItemSupported(sub) || ProviderStripeMultiItemSupported(sub)
+}
+
+// PriceCadence is p's recurring billing cadence as one comparable value, or ""
+// when none is declared.
+func PriceCadence(p *models.Price) string {
+	if p == nil {
+		return ""
+	}
+	return mrrhistory.Cadence(models.IntPtrTo32(p.ProviderBillingMonths()), models.IntPtrTo32(p.ProviderBillingInterval()))
+}
+
+// SamePriceCadence reports whether a and b have the same non-empty recurring
+// billing cadence.
+func SamePriceCadence(a, b *models.Price) bool {
+	ca, cb := PriceCadence(a), PriceCadence(b)
+	return ca != "" && ca == cb
+}
+
+// refusePrimaryCadenceChangeWithAddons refuses moving a subscription's primary
+// price to another cadence while any live non-primary item exists.
+func refusePrimaryCadenceChangeWithAddons(ctx context.Context, q *gen.Queries, merchantID, subID uuid.UUID, current, target *gen.BillingPrice) error {
+	if current == nil || target == nil || current.ID == target.ID {
+		return nil
+	}
+	curCadence := mrrhistory.PriceCadence(current)
+	tgtCadence := mrrhistory.PriceCadence(target)
+	if curCadence != "" && curCadence == tgtCadence {
+		return nil
+	}
+	hasAddons, err := q.HasLiveSubscriptionAddons(ctx, gen.HasLiveSubscriptionAddonsParams{
+		MerchantID:     merchantID,
+		SubscriptionID: subID,
+	})
+	if err != nil {
+		return err
+	}
+	if hasAddons {
+		return ErrSubscriptionPrimaryCadenceMismatch
+	}
+	return nil
+}
+
+// refuseAddonCadenceMismatch refuses an add-on price whose cadence differs
+// from sub's current primary price or from its pending scheduled primary price.
+func refuseAddonCadenceMismatch(ctx context.Context, q *gen.Queries, sub *models.Subscription, targetPriceID uuid.UUID) error {
+	target, err := q.GetPriceByID(ctx, gen.GetPriceByIDParams{MerchantID: sub.MerchantID, ID: targetPriceID})
+	if err != nil {
+		return err
+	}
+	targetCadence := mrrhistory.PriceCadence(&target)
+	if targetCadence == "" {
+		return ErrSubscriptionItemCadenceMismatch
+	}
+	primary, err := q.GetPriceByID(ctx, gen.GetPriceByIDParams{MerchantID: sub.MerchantID, ID: sub.PriceID})
+	if err != nil {
+		return err
+	}
+	if mrrhistory.PriceCadence(&primary) != targetCadence {
+		return ErrSubscriptionItemCadenceMismatch
+	}
+	if sub.Pending != nil && sub.Pending.PriceID != uuid.Nil && sub.Pending.PriceID != sub.PriceID {
+		pending, err := q.GetPriceByID(ctx, gen.GetPriceByIDParams{MerchantID: sub.MerchantID, ID: sub.Pending.PriceID})
+		if err != nil {
+			return err
+		}
+		if mrrhistory.PriceCadence(&pending) != targetCadence {
+			return ErrSubscriptionItemCadenceMismatch
+		}
+	}
+	return nil
 }
 
 // LockItemMutationSubscription locks and qualifies the engine subscription an
@@ -101,6 +172,19 @@ func LockItemMutationSubscription(ctx context.Context, d *db.DB, terms InitialMe
 			return nil, ErrRebillTermsCommitted
 		}
 		return nil, err
+	}
+	if _, err := d.Gen(ctx).GetUnresolvedSubscriptionInitialMembership(ctx, gen.GetUnresolvedSubscriptionInitialMembershipParams{
+		MerchantID:     sub.MerchantID,
+		SubscriptionID: sub.ID,
+	}); err == nil {
+		return nil, apperr.New(http.StatusConflict, billing.CodeSubscriptionChangeInFlight, "another change is already in flight for this subscription")
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return nil, err
+	}
+	if !mut.IsPrimary {
+		if err := refuseAddonCadenceMismatch(ctx, d.Gen(ctx), sub, terms.PriceID); err != nil {
+			return nil, err
+		}
 	}
 	return sub, nil
 }
@@ -539,9 +623,18 @@ func ScheduleItemChangeTx(ctx context.Context, txDB *db.DB, sub *models.Subscrip
 	if sub.CurrentPeriodEndsAt == nil || !sub.CurrentPeriodEndsAt.After(now) {
 		return gen.BillingSubscriptionItem{}, ErrUpgradeRenewalDue
 	}
+	q := txDB.Gen(ctx)
+	checkPriceID := item.PriceID
+	if targetPriceID != nil {
+		checkPriceID = targetPriceID
+	}
+	if checkPriceID != nil {
+		if err := refuseAddonCadenceMismatch(ctx, q, sub, *checkPriceID); err != nil {
+			return gen.BillingSubscriptionItem{}, err
+		}
+	}
 	effectiveAt := sub.CurrentPeriodEndsAt.UTC()
 	pendingAt := now.UTC()
-	q := txDB.Gen(ctx)
 	updated, err := q.SetSubscriptionItemPending(ctx, gen.SetSubscriptionItemPendingParams{
 		MerchantID:         sub.MerchantID,
 		SubscriptionID:     sub.ID,
