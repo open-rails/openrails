@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db"
@@ -90,6 +91,14 @@ func ScheduleChange(ctx context.Context, d *db.DB, sub *models.Subscription, c N
 	}
 	if err := refusePrimaryCadenceChangeWithAddons(ctx, q, sub.MerchantID, sub.ID, &currentPrice, &targetPrice); err != nil {
 		return uuid.Nil, err
+	}
+	// A paid add-on still settling was priced on the current cadence.
+	if cadence := mrrhistory.PriceCadence(&currentPrice); cadence == "" || cadence != mrrhistory.PriceCadence(&targetPrice) {
+		if _, err := q.GetUnresolvedSubscriptionInitialMembership(ctx, gen.GetUnresolvedSubscriptionInitialMembershipParams{MerchantID: sub.MerchantID, SubscriptionID: sub.ID}); err == nil {
+			return uuid.Nil, apperr.New(http.StatusConflict, billing.CodeSubscriptionChangeInFlight, "another change is already in flight for this subscription")
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return uuid.Nil, err
+		}
 	}
 	if err := RefuseOwnedRebillTerms(ctx, d, sub); err != nil {
 		return uuid.Nil, err

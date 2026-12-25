@@ -9719,7 +9719,8 @@
           "rebill_terms_committed",
           "resource_conflict",
           "resource_not_found",
-          "service_unavailable"
+          "service_unavailable",
+          "subscription_item_cadence_mismatch"
         ],
         "x-openrails-error-sets": [
           "tier:customer",

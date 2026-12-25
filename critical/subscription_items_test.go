@@ -2046,12 +2046,10 @@ func testPrimaryCadenceChangeRefusedWithLiveAddon(t *testing.T) {
 	}, map[string]string{"Idempotency-Key": "cad-bob-patch-primary-refused"})
 	assertHTTPConflictCadence(status, raw, "customer primary item PATCH yearly->monthly with add-on")
 
-	// Remove Bob's yearly add-on: scheduled downgrade to Starter Monthly now succeeds.
-	_, err = a.alpha.Subscriptions().DeleteItem(t.Context(), bobSubID, *bobAddon.ItemID, billing.RemoveSubscriptionItemParams{
-		Effective: "now",
-		Reason:    "remove add-on before cadence change",
-	}, openrails.WithIdempotencyKey("cad-bob-remove-addon"))
-	require.NoError(t, err)
+	// Bob schedules his yearly add-on's removal at period end: the add-on no
+	// longer renews, so the scheduled downgrade to Starter Monthly succeeds.
+	status, raw = a.request(t, http.MethodDelete, "/v1/me/subscriptions/"+bobSubID.String()+"/items/"+bobAddon.ItemID.String()+"?effective=period_end", a.bobToken, nil, map[string]string{"Idempotency-Key": "cad-bob-remove-addon"})
+	require.Equal(t, http.StatusOK, status, string(raw))
 
 	status, raw = a.request(t, http.MethodPost, "/v1/me/subscriptions/"+bobSubID.String()+"/change", a.bobToken, map[string]any{
 		"price_id": starterMonthly.ID,

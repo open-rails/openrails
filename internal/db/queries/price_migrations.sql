@@ -98,6 +98,7 @@ SELECT s.id AS subscription_id, sqlc.embed(m), COALESCE(i.status, '')::text AS p
              AND si.subscription_id = s.id
              AND NOT si.is_primary
              AND si.removed_at IS NULL
+             AND NOT si.pending_remove
        )::boolean AS has_live_addons
 FROM billing.subscriptions s
 JOIN billing.prices p ON p.merchant_id = s.merchant_id AND p.id = s.price_id
@@ -125,6 +126,7 @@ SELECT s.price_id, s.rail, s.collection_policy, s.psp_id, (s.rail_subscription_i
              AND si.subscription_id = s.id
              AND NOT si.is_primary
              AND si.removed_at IS NULL
+             AND NOT si.pending_remove
        )::boolean AS has_live_addons,
        count(*) AS subscriptions
 FROM billing.price_migrations m

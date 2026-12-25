@@ -251,6 +251,7 @@ SELECT EXISTS (
       AND subscription_id = $2::uuid
       AND NOT is_primary
       AND removed_at IS NULL
+      AND NOT pending_remove
 )::boolean
 `
 

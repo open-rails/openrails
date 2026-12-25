@@ -803,6 +803,7 @@ SELECT sub.price_id, sub.rail, sub.collection_policy, sub.psp_id, (sub.rail_subs
              AND si.subscription_id = sub.id
              AND NOT si.is_primary
              AND si.removed_at IS NULL
+             AND NOT si.pending_remove
        )::boolean AS has_live_addons,
        count(*) AS subscriptions
 FROM billing.subscriptions sub
