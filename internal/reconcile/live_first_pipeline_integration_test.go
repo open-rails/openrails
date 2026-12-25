@@ -603,6 +603,189 @@ func TestAdoptPaymentMethodFillMissingOnlyTOCTOU(t *testing.T) {
 	require.Equal(t, int16(2029), *gotYear)
 }
 
+func TestSettlePSPReadFillsMissingBilledCardDetails(t *testing.T) {
+	database, schema := testReconcilePostgresWithRiver(t, "reconcile_billed_card")
+	ctx := t.Context()
+	now := time.Date(2026, 12, 25, 18, 0, 0, 0, time.UTC)
+	mid := billing.MerchantID(uuid.New())
+	pspID := uuid.New()
+	prodID := uuid.New()
+	priceID := uuid.New()
+	custID := uuid.New()
+
+	pmBlank := uuid.New()
+	pmPopulated := uuid.New()
+	pmPartial := uuid.New()
+	pmClosed := uuid.New()
+
+	subBlank := uuid.New()
+	subPopulated := uuid.New()
+	subPartial := uuid.New()
+	subClosed := uuid.New()
+
+	existingBrand := "visa"
+	existingLast4 := "1111"
+	existingExpMonth := int16(6)
+	existingExpYear := int16(2028)
+
+	_, err := database.DataPool().Exec(ctx, `INSERT INTO `+schema+`.merchants (id, slug, status) VALUES ($1, $2, 'active')`, mid.UUID(), "bc-"+uuid.NewString()[:8])
+	require.NoError(t, err)
+	mctx := merchant.WithID(ctx, mid)
+	require.NoError(t, database.MerchantTx(mctx, func(ctx context.Context, tx pgx.Tx) error {
+		q := gen.New(tx)
+		if _, err := q.RegisterPSP(ctx, gen.RegisterPSPParams{ID: pspID, MerchantID: mid.UUID(), Key: "nmi-main", Rail: "nmi", Environment: "test", AccountID: "gw-bc"}); err != nil {
+			return err
+		}
+		if err := q.EnsurePSPVault(ctx, gen.EnsurePSPVaultParams{MerchantID: mid.UUID(), PspID: pspID}); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO `+schema+`.customers (merchant_id, id) VALUES ($1, $2)`, mid.UUID(), custID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO `+schema+`.products (merchant_id, id, key, display_name, tier_rank, archived) VALUES ($1, $2, 'pro', 'Pro', 0, false)`, mid.UUID(), prodID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO `+schema+`.prices (merchant_id, id, product_id, key, kind, currency, amount, billing_interval_hours, archived, revision, public_id, edits, provider_owned, provider_psp_id, provider_snapshot, provider_access_default) VALUES ($1, $2, $3, 'pro-30d', 'fixed', 'USD', 20000000, 720, false, 1, 'prc_bc_1', 0, true, $4::uuid, jsonb_build_object('psp_id', ($4::uuid)::text, 'plan_id', 'gold'), true)`, mid.UUID(), priceID, prodID, pspID); err != nil {
+			return err
+		}
+		for _, pm := range []gen.CreatePaymentMethodParams{
+			{ID: pmBlank, MerchantID: mid.UUID(), CustomerID: custID, Rail: string(models.RailNMI), RailCustomerRef: "v_blank", RailMethodRef: "b_blank", PspID: &pspID, CreatedAt: now, UpdatedAt: now},
+			{ID: pmPopulated, MerchantID: mid.UUID(), CustomerID: custID, Rail: string(models.RailNMI), RailCustomerRef: "v_pop", RailMethodRef: "b_pop", PspID: &pspID, CardBrand: &existingBrand, CardLast4: &existingLast4, CardExpMonth: &existingExpMonth, CardExpYear: &existingExpYear, CreatedAt: now, UpdatedAt: now},
+			{ID: pmPartial, MerchantID: mid.UUID(), CustomerID: custID, Rail: string(models.RailNMI), RailCustomerRef: "v_part", RailMethodRef: "b_part", PspID: &pspID, CardBrand: &existingBrand, CreatedAt: now, UpdatedAt: now},
+			{ID: pmClosed, MerchantID: mid.UUID(), CustomerID: custID, Rail: string(models.RailNMI), RailCustomerRef: "v_closed", RailMethodRef: "b_closed", PspID: &pspID, CreatedAt: now, UpdatedAt: now},
+		} {
+			if _, err := q.CreatePaymentMethod(ctx, pm); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.Exec(ctx, `UPDATE `+schema+`.payment_methods SET status = $3 WHERE merchant_id = $1 AND id = $2`, mid.UUID(), pmClosed, payments.CardStatusClosed); err != nil {
+			return err
+		}
+		for _, s := range []struct {
+			id  uuid.UUID
+			ref string
+		}{
+			{subBlank, "sched_blank"},
+			{subPopulated, "sched_pop"},
+			{subPartial, "sched_part"},
+			{subClosed, "sched_closed"},
+		} {
+			if _, err := tx.Exec(ctx, `INSERT INTO `+schema+`.subscriptions (
+				merchant_id, id, customer_id, product_id, price_id, psp_id, rail, collection_policy, card_subscription,
+				rail_subscription_id, status, started_at, current_period_ends_at, provider_access_default_snapshot, created_at, updated_at
+			) VALUES ($1, $2, $3, $4, $5, $6, 'nmi', 'nmi_schedule', true, $7, 'active', $8, $9, true, $8, $8)`,
+				mid.UUID(), s.id, custID, prodID, priceID, pspID, s.ref, now.Add(-24*time.Hour), now.Add(29*24*time.Hour)); err != nil {
+				return err
+			}
+		}
+		return nil
+	}))
+
+	settle := func(subID uuid.UUID, billed PSPBilledCard) {
+		t.Helper()
+		require.NoError(t, database.RunInMerchantConn(mctx, func(ctx context.Context) error {
+			loaded, err := subscriptions.NewSubscriptionRepo(database).GetByID(ctx, subID)
+			if err != nil {
+				return err
+			}
+			_, err = settlePSPRead(ctx, database, nil, loaded, &PSPRead{Billed: &billed}, now)
+			return err
+		}))
+	}
+
+	type pmRow struct {
+		brand      *string
+		last4      *string
+		expMonth   *int16
+		expYear    *int16
+		status     string
+		syncStatus string
+		version    int32
+	}
+	loadPM := func(pmID uuid.UUID) pmRow {
+		t.Helper()
+		var r pmRow
+		require.NoError(t, database.DataPool().QueryRow(ctx,
+			`SELECT card_brand, card_last4, card_exp_month, card_exp_year, status, sync_status, version FROM `+schema+`.payment_methods WHERE merchant_id = $1 AND id = $2`,
+			mid.UUID(), pmID).Scan(&r.brand, &r.last4, &r.expMonth, &r.expYear, &r.status, &r.syncStatus, &r.version))
+		return r
+	}
+	loadSubPM := func(subID uuid.UUID) *uuid.UUID {
+		t.Helper()
+		var pmID *uuid.UUID
+		require.NoError(t, database.DataPool().QueryRow(ctx,
+			`SELECT payment_method_id FROM `+schema+`.subscriptions WHERE merchant_id = $1 AND id = $2`,
+			mid.UUID(), subID).Scan(&pmID))
+		return pmID
+	}
+
+	// 1. Existing method without details -> details filled via provider_read card version.
+	settle(subBlank, PSPBilledCard{
+		CustomerRef: "v_blank",
+		MethodRef:   "b_blank",
+		Card:        models.Card{Brand: "visa", Last4: "4242", ExpMonth: 12, ExpYear: 2029},
+	})
+	require.Equal(t, &pmBlank, loadSubPM(subBlank))
+	gotBlank := loadPM(pmBlank)
+	require.Equal(t, "visa", models.DerefStr(gotBlank.brand))
+	require.Equal(t, "4242", models.DerefStr(gotBlank.last4))
+	require.NotNil(t, gotBlank.expMonth)
+	require.Equal(t, int16(12), *gotBlank.expMonth)
+	require.NotNil(t, gotBlank.expYear)
+	require.Equal(t, int16(2029), *gotBlank.expYear)
+	require.Equal(t, models.SyncStatusVerified, models.NormalizeSyncStatus(gotBlank.syncStatus))
+	require.Equal(t, int32(1), gotBlank.version)
+
+	// 2. Existing method with details -> unchanged (never overwritten, no version bump).
+	settle(subPopulated, PSPBilledCard{
+		CustomerRef: "v_pop",
+		MethodRef:   "b_pop",
+		Card:        models.Card{Brand: "mastercard", Last4: "9999", ExpMonth: 1, ExpYear: 2030},
+	})
+	require.Equal(t, &pmPopulated, loadSubPM(subPopulated))
+	gotPop := loadPM(pmPopulated)
+	require.Equal(t, "visa", models.DerefStr(gotPop.brand))
+	require.Equal(t, "1111", models.DerefStr(gotPop.last4))
+	require.NotNil(t, gotPop.expMonth)
+	require.Equal(t, int16(6), *gotPop.expMonth)
+	require.NotNil(t, gotPop.expYear)
+	require.Equal(t, int16(2028), *gotPop.expYear)
+	require.Equal(t, int32(0), gotPop.version)
+
+	// 3. Existing method with partial details -> only missing fields filled.
+	settle(subPartial, PSPBilledCard{
+		CustomerRef: "v_part",
+		MethodRef:   "b_part",
+		Card:        models.Card{Brand: "mastercard", Last4: "7777", ExpMonth: 5, ExpYear: 2031},
+	})
+	require.Equal(t, &pmPartial, loadSubPM(subPartial))
+	gotPartial := loadPM(pmPartial)
+	require.Equal(t, "visa", models.DerefStr(gotPartial.brand))
+	require.Equal(t, "7777", models.DerefStr(gotPartial.last4))
+	require.NotNil(t, gotPartial.expMonth)
+	require.Equal(t, int16(5), *gotPartial.expMonth)
+	require.NotNil(t, gotPartial.expYear)
+	require.Equal(t, int16(2031), *gotPartial.expYear)
+	require.Equal(t, int32(1), gotPartial.version)
+
+	// 4. Status-final method -> keeps final status and version, adopts missing last4/exp in place.
+	settle(subClosed, PSPBilledCard{
+		CustomerRef: "v_closed",
+		MethodRef:   "b_closed",
+		Card:        models.Card{Brand: "visa", Last4: "3333", ExpMonth: 8, ExpYear: 2029},
+	})
+	require.Equal(t, &pmClosed, loadSubPM(subClosed))
+	gotClosed := loadPM(pmClosed)
+	require.Equal(t, payments.CardStatusClosed, gotClosed.status)
+	require.Equal(t, int32(0), gotClosed.version)
+	require.Equal(t, "3333", models.DerefStr(gotClosed.last4))
+	require.NotNil(t, gotClosed.expMonth)
+	require.Equal(t, int16(8), *gotClosed.expMonth)
+	require.NotNil(t, gotClosed.expYear)
+	require.Equal(t, int16(2029), *gotClosed.expYear)
+	require.Equal(t, models.SyncStatusVerified, models.NormalizeSyncStatus(gotClosed.syncStatus))
+}
+
 func TestBackfillRecordsScheduleAttemptsHistoricalRenewalsAndRecovery(t *testing.T) {
 	database, schema := testReconcilePostgresWithRiver(t, "reconcile_hist_att")
 	ctx := t.Context()

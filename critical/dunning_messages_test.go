@@ -12,7 +12,8 @@ import (
 )
 
 // declinedRenewal is alice's weekly membership on a merchant that emails her,
-// its purchase's messages sent and its renewal declined with code.
+// its purchase's messages sent and its renewal declined with code, the
+// decline's message sent.
 func declinedRenewal(t *testing.T, code string) (*authorityWorld, *providerLedger, *billing.Subscription, *alertMailbox, func(...func())) {
 	t.Helper()
 	mail := &alertMailbox{}
@@ -24,6 +25,13 @@ func declinedRenewal(t *testing.T, code string) (*authorityWorld, *providerLedge
 	a.clock.advanceTo(*sub.CurrentPeriodEndsAt)
 	runRegistered(t, fleet, "openrails.billing_pass", 2)
 	subscriptionState(t, a, sub.ID, "past_due")
+	// The first failure's message is sent when it happens: held until the
+	// case resolves, its job could run after the resolution's, which
+	// withdraws it unsent.
+	liveMoney(t, a.world)
+	held.send(t, fleet)
+	eventually(t, func() bool { return len(ofCategory(mail.to(a.alice.Email), "payment_method_failed")) > 0 },
+		30*time.Second, 20*time.Millisecond, "the first failure's message is sent")
 	// retry runs the case's next retry, declined with each code, then sends
 	// the case's messages.
 	retry := func(codes ...func()) {

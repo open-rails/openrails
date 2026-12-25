@@ -2115,9 +2115,9 @@ func applyPSPCards(ctx context.Context, d *db.DB, lc *subscriptions.Subscription
 
 // linkBilledCard gives a subscription that names no card the one its
 // provider bills: the customer's stored card of those references, recorded
-// from the provider's read when OpenRails stores none. A card another
-// customer holds is not linked, nor is one on a vault being
-// deleted or erased.
+// from the provider's read when OpenRails stores none, or filling missing
+// card details when the row already exists without them. A card another
+// customer holds is not linked, nor is one on a vault being deleted or erased.
 func linkBilledCard(ctx context.Context, d *db.DB, sub *models.Subscription, billed PSPBilledCard, now time.Time) error {
 	q := d.Gen(ctx)
 	psp := sub.PspID
@@ -2148,6 +2148,16 @@ func linkBilledCard(ctx context.Context, d *db.DB, sub *models.Subscription, bil
 		return err
 	case existing.CustomerID != sub.CustomerID:
 		return nil
+	default:
+		if hasCardDetails(billed.Card) {
+			if _, err := adoptPaymentMethodInTx(ctx, nil, q, sub.MerchantID, AdoptPaymentMethodAction{
+				PaymentMethodID: id,
+				Card:            billed.Card,
+				FillMissingOnly: true,
+			}, now); err != nil {
+				return err
+			}
+		}
 	}
 	_, err = subscriptionlog.LinkImportedPaymentMethod(ctx, q, subscriptionlog.By(ctx, ""), gen.LinkImportedSubscriptionPaymentMethodParams{PaymentMethodID: id, ID: sub.ID, MerchantID: sub.MerchantID})
 	return err

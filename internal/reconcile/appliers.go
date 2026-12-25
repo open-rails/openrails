@@ -218,114 +218,124 @@ func (w *PGLocalWriter) AdoptPaymentMethod(ctx context.Context, a AdoptPaymentMe
 	}
 	var changed bool
 	err = w.DB.MerchantTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		txq := gen.New(tx)
-		card := a.Card
-		railMethodRef := strings.TrimSpace(a.RailMethodRef)
-		if a.FillMissingOnly {
-			m, err := txq.GetPaymentMethodForUpdate(ctx, gen.GetPaymentMethodForUpdateParams{MerchantID: tid.UUID(), ID: a.PaymentMethodID})
-			if err != nil {
-				return err
-			}
-			if strings.TrimSpace(models.DerefStr(m.CardBrand)) != "" {
-				card.Brand = ""
-			}
-			if strings.TrimSpace(models.DerefStr(m.CardLast4)) != "" {
-				card.Last4 = ""
-			}
-			if m.CardExpMonth != nil || m.CardExpYear != nil {
-				card.ExpMonth, card.ExpYear = 0, 0
-			}
-			if strings.TrimSpace(models.DerefStr(m.RailMethodRef)) != "" || m.Status != payments.CardStatusActive {
-				railMethodRef = ""
-			} else if railMethodRef != "" && m.PspID != nil && m.RailCustomerRef != nil {
-				_, lookupErr := txq.GetPaymentMethodByPSPRefs(ctx, gen.GetPaymentMethodByPSPRefsParams{
-					MerchantID:      tid.UUID(),
-					PspID:           *m.PspID,
-					RailCustomerRef: *m.RailCustomerRef,
-					RailMethodRef:   railMethodRef,
-				})
-				switch {
-				case errors.Is(lookupErr, pgx.ErrNoRows):
-				case lookupErr != nil:
-					return lookupErr
-				default:
-					// Another row already holds this (rail_customer_ref, rail_method_ref).
-					railMethodRef = ""
-				}
-			}
-			if strings.TrimSpace(card.Brand) == "" && strings.TrimSpace(card.Last4) == "" && card.ExpMonth == 0 && card.ExpYear == 0 && railMethodRef == "" {
-				if models.NormalizeSyncStatus(m.SyncStatus) != models.SyncStatusVerified {
-					if _, err := payments.MarkPaymentMethodVerified(ctx, txq, tid.UUID(), a.PaymentMethodID, w.now()); err != nil {
-						return err
-					}
-				}
-				return nil
-			}
-		} else {
-			railMethodRef = ""
-		}
-		var life payments.CardLifecycle
-		if railMethodRef != "" {
-			sp, spErr := tx.Begin(ctx)
-			if spErr != nil {
-				return spErr
-			}
-			life, err = payments.ApplyCardLifecycle(ctx, gen.New(sp), payments.CardEvent{
-				MerchantID: tid.UUID(), PaymentMethodID: a.PaymentMethodID,
-				Source: payments.SourceProviderRead, Card: payments.Card{Card: card, RailMethodRef: railMethodRef}, At: w.now(),
-			})
-			if isInstrumentUniqueViolation(err) {
-				_ = sp.Rollback(ctx)
-				if strings.TrimSpace(card.Brand) == "" && strings.TrimSpace(card.Last4) == "" && card.ExpMonth == 0 && card.ExpYear == 0 {
-					if _, err := payments.MarkPaymentMethodVerified(ctx, txq, tid.UUID(), a.PaymentMethodID, w.now()); err != nil {
-						return err
-					}
-					return nil
-				}
-				life, err = payments.ApplyCardLifecycle(ctx, txq, payments.CardEvent{
-					MerchantID: tid.UUID(), PaymentMethodID: a.PaymentMethodID,
-					Source: payments.SourceProviderRead, Card: payments.Card{Card: card}, At: w.now(),
-				})
-			} else if err != nil {
-				_ = sp.Rollback(ctx)
-				return err
-			} else if cErr := sp.Commit(ctx); cErr != nil {
-				return cErr
-			}
-		} else {
-			life, err = payments.ApplyCardLifecycle(ctx, txq, payments.CardEvent{
-				MerchantID: tid.UUID(), PaymentMethodID: a.PaymentMethodID,
-				Source: payments.SourceProviderRead, Card: payments.Card{Card: card}, At: w.now(),
-			})
-		}
-		if err != nil {
-			return err
-		}
-		if life.Method.Status == payments.CardStatusActive {
-			changed = life.Change != ""
-			if _, err := payments.MarkPaymentMethodVerified(ctx, txq, tid.UUID(), a.PaymentMethodID, w.now()); err != nil {
-				return err
-			}
-			return nil
-		}
-		_, last4, month, year := card.Columns()
-		n, err := txq.ReconcileAdoptPaymentMethod(ctx, gen.ReconcileAdoptPaymentMethodParams{
-			CardLast4:    last4,
-			CardExpMonth: month,
-			CardExpYear:  year,
-			ID:           a.PaymentMethodID,
-			MerchantID:   tid.UUID(),
-		})
-		if err != nil {
-			return err
-		}
-		changed = n > 0
-		if _, err := payments.MarkPaymentMethodVerified(ctx, txq, tid.UUID(), a.PaymentMethodID, w.now()); err != nil {
-			return err
-		}
-		return nil
+		var txErr error
+		changed, txErr = adoptPaymentMethodInTx(ctx, tx, gen.New(tx), tid.UUID(), a, w.now())
+		return txErr
 	})
 	return changed, err
+}
+
+func hasCardDetails(c models.Card) bool {
+	return strings.TrimSpace(c.Brand) != "" || strings.TrimSpace(c.Last4) != "" || c.ExpMonth != 0 || c.ExpYear != 0
+}
+
+func adoptPaymentMethodInTx(ctx context.Context, tx pgx.Tx, txq *gen.Queries, merchantID uuid.UUID, a AdoptPaymentMethodAction, now time.Time) (bool, error) {
+	card := a.Card
+	railMethodRef := strings.TrimSpace(a.RailMethodRef)
+	if a.FillMissingOnly {
+		m, err := txq.GetPaymentMethodForUpdate(ctx, gen.GetPaymentMethodForUpdateParams{MerchantID: merchantID, ID: a.PaymentMethodID})
+		if err != nil {
+			return false, err
+		}
+		if strings.TrimSpace(models.DerefStr(m.CardBrand)) != "" {
+			card.Brand = ""
+		}
+		if strings.TrimSpace(models.DerefStr(m.CardLast4)) != "" {
+			card.Last4 = ""
+		}
+		if m.CardExpMonth != nil || m.CardExpYear != nil {
+			card.ExpMonth, card.ExpYear = 0, 0
+		}
+		if strings.TrimSpace(models.DerefStr(m.RailMethodRef)) != "" || m.Status != payments.CardStatusActive {
+			railMethodRef = ""
+		} else if railMethodRef != "" && m.PspID != nil && m.RailCustomerRef != nil {
+			_, lookupErr := txq.GetPaymentMethodByPSPRefs(ctx, gen.GetPaymentMethodByPSPRefsParams{
+				MerchantID:      merchantID,
+				PspID:           *m.PspID,
+				RailCustomerRef: *m.RailCustomerRef,
+				RailMethodRef:   railMethodRef,
+			})
+			switch {
+			case errors.Is(lookupErr, pgx.ErrNoRows):
+			case lookupErr != nil:
+				return false, lookupErr
+			default:
+				// Another row already holds this (rail_customer_ref, rail_method_ref).
+				railMethodRef = ""
+			}
+		}
+		if !hasCardDetails(card) && railMethodRef == "" {
+			if models.NormalizeSyncStatus(m.SyncStatus) != models.SyncStatusVerified {
+				if _, err := payments.MarkPaymentMethodVerified(ctx, txq, merchantID, a.PaymentMethodID, now); err != nil {
+					return false, err
+				}
+			}
+			return false, nil
+		}
+	} else {
+		railMethodRef = ""
+	}
+	var (
+		life payments.CardLifecycle
+		err  error
+	)
+	if railMethodRef != "" {
+		sp, spErr := tx.Begin(ctx)
+		if spErr != nil {
+			return false, spErr
+		}
+		life, err = payments.ApplyCardLifecycle(ctx, gen.New(sp), payments.CardEvent{
+			MerchantID: merchantID, PaymentMethodID: a.PaymentMethodID,
+			Source: payments.SourceProviderRead, Card: payments.Card{Card: card, RailMethodRef: railMethodRef}, At: now,
+		})
+		if isInstrumentUniqueViolation(err) {
+			_ = sp.Rollback(ctx)
+			if !hasCardDetails(card) {
+				if _, err := payments.MarkPaymentMethodVerified(ctx, txq, merchantID, a.PaymentMethodID, now); err != nil {
+					return false, err
+				}
+				return false, nil
+			}
+			life, err = payments.ApplyCardLifecycle(ctx, txq, payments.CardEvent{
+				MerchantID: merchantID, PaymentMethodID: a.PaymentMethodID,
+				Source: payments.SourceProviderRead, Card: payments.Card{Card: card}, At: now,
+			})
+		} else if err != nil {
+			_ = sp.Rollback(ctx)
+			return false, err
+		} else if cErr := sp.Commit(ctx); cErr != nil {
+			return false, cErr
+		}
+	} else {
+		life, err = payments.ApplyCardLifecycle(ctx, txq, payments.CardEvent{
+			MerchantID: merchantID, PaymentMethodID: a.PaymentMethodID,
+			Source: payments.SourceProviderRead, Card: payments.Card{Card: card}, At: now,
+		})
+	}
+	if err != nil {
+		return false, err
+	}
+	if life.Method.Status == payments.CardStatusActive {
+		if _, err := payments.MarkPaymentMethodVerified(ctx, txq, merchantID, a.PaymentMethodID, now); err != nil {
+			return false, err
+		}
+		return life.Change != "", nil
+	}
+	_, last4, month, year := card.Columns()
+	n, err := txq.ReconcileAdoptPaymentMethod(ctx, gen.ReconcileAdoptPaymentMethodParams{
+		CardLast4:    last4,
+		CardExpMonth: month,
+		CardExpYear:  year,
+		ID:           a.PaymentMethodID,
+		MerchantID:   merchantID,
+	})
+	if err != nil {
+		return false, err
+	}
+	if _, err := payments.MarkPaymentMethodVerified(ctx, txq, merchantID, a.PaymentMethodID, now); err != nil {
+		return false, err
+	}
+	return n > 0, nil
 }
 
 // GrantAccess is a no-op because subscription access windows are derived on
