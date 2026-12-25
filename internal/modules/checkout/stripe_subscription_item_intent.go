@@ -549,6 +549,18 @@ func (s *Collector) validateProviderStripeItemPriceAndProduct(
 	if primaryCadence == "" || targetCadence == "" || primaryCadence != targetCadence {
 		return nil, nil, "", nil, subscriptions.ErrSubscriptionItemCadenceMismatch
 	}
+	isPrimaryItem := false
+	if excludeItemID != nil {
+		for _, it := range ic.liveItems {
+			if it.ID == *excludeItemID && it.IsPrimary {
+				isPrimaryItem = true
+				break
+			}
+		}
+	}
+	if !isPrimaryItem && ic.pendingPrimaryPrice != nil && !subscriptions.SamePriceCadence(ic.pendingPrimaryPrice, price) {
+		return nil, nil, "", nil, subscriptions.ErrSubscriptionItemCadenceMismatch
+	}
 	var qty *int
 	if price.Quantity != nil {
 		q := price.Quantity.Min

@@ -8140,6 +8140,7 @@
           "subscription_change_requires_linked_plan",
           "subscription_change_target_inactive",
           "subscription_change_unsupported_on_rail",
+          "subscription_item_cadence_mismatch",
           "subscription_not_active"
         ],
         "x-openrails-error-sets": [
@@ -8318,6 +8319,7 @@
           "subscription_change_requires_linked_plan",
           "subscription_change_target_inactive",
           "subscription_change_unsupported_on_rail",
+          "subscription_item_cadence_mismatch",
           "subscription_not_active"
         ],
         "x-openrails-error-sets": [
@@ -9820,6 +9822,7 @@
           "subscription_change_requires_linked_plan",
           "subscription_change_target_inactive",
           "subscription_change_unsupported_on_rail",
+          "subscription_item_cadence_mismatch",
           "subscription_not_active"
         ],
         "x-openrails-error-sets": [
@@ -10029,6 +10032,7 @@
           "subscription_change_requires_linked_plan",
           "subscription_change_target_inactive",
           "subscription_change_unsupported_on_rail",
+          "subscription_item_cadence_mismatch",
           "subscription_not_active"
         ],
         "x-openrails-error-sets": [

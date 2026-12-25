@@ -28,7 +28,6 @@ import (
 	"github.com/open-rails/openrails/internal/modules/catalog"
 	"github.com/open-rails/openrails/internal/modules/invoices"
 	"github.com/open-rails/openrails/internal/modules/merchantconfig"
-	"github.com/open-rails/openrails/internal/modules/mrrhistory"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/modules/tax"
@@ -59,12 +58,13 @@ type SubscriptionItemRequest struct {
 }
 
 type itemContext struct {
-	sub          *models.Subscription
-	primaryPrice *models.Price
-	liveItems    []gen.BillingSubscriptionItem
-	itemPrices   map[uuid.UUID]*models.Price
-	charged      *uuid.UUID
-	staff        *subscriptions.StaffChange
+	sub                 *models.Subscription
+	primaryPrice        *models.Price
+	pendingPrimaryPrice *models.Price
+	liveItems           []gen.BillingSubscriptionItem
+	itemPrices          map[uuid.UUID]*models.Price
+	charged             *uuid.UUID
+	staff               *subscriptions.StaffChange
 }
 
 func (s *Collector) loadItemContext(ctx context.Context, subID, customerID uuid.UUID, staff bool, invoker, reason string) (*itemContext, error) {
@@ -107,7 +107,10 @@ func (s *Collector) loadItemContext(ctx context.Context, subID, customerID uuid.
 	if err != nil {
 		return nil, err
 	}
-	priceIDs := make([]uuid.UUID, 0, len(liveItems)*2)
+	priceIDs := make([]uuid.UUID, 0, len(liveItems)*2+1)
+	if sub.Pending != nil && sub.Pending.PriceID != uuid.Nil {
+		priceIDs = append(priceIDs, sub.Pending.PriceID)
+	}
 	for _, it := range liveItems {
 		if it.PriceID != nil {
 			priceIDs = append(priceIDs, *it.PriceID)
@@ -126,6 +129,10 @@ func (s *Collector) loadItemContext(ctx context.Context, subID, customerID uuid.
 			itemPrices[id] = p
 		}
 	}
+	var pendingPrimaryPrice *models.Price
+	if sub.Pending != nil && sub.Pending.PriceID != uuid.Nil {
+		pendingPrimaryPrice = itemPrices[sub.Pending.PriceID]
+	}
 	charged, err := subscriptions.PaymentMethodOf(ctx, s.deps.db.Gen(ctx), sub)
 	if err != nil {
 		return nil, err
@@ -135,12 +142,13 @@ func (s *Collector) loadItemContext(ctx context.Context, subID, customerID uuid.
 		sc = &subscriptions.StaffChange{Invoker: strings.TrimSpace(invoker), Reason: strings.TrimSpace(reason)}
 	}
 	return &itemContext{
-		sub:          sub,
-		primaryPrice: primaryPrice,
-		liveItems:    liveItems,
-		itemPrices:   itemPrices,
-		charged:      charged,
-		staff:        sc,
+		sub:                 sub,
+		primaryPrice:        primaryPrice,
+		pendingPrimaryPrice: pendingPrimaryPrice,
+		liveItems:           liveItems,
+		itemPrices:          itemPrices,
+		charged:             charged,
+		staff:               sc,
 	}, nil
 }
 
@@ -180,9 +188,19 @@ func (s *Collector) validateItemPriceAndProduct(ctx context.Context, ic *itemCon
 	if err := RequireSameCurrency(PriceAmountOf(ic.primaryPrice), PriceAmountOf(price)); err != nil {
 		return nil, nil, nil, err
 	}
-	primaryCadence := mrrhistory.Cadence(models.IntPtrTo32(ic.primaryPrice.BillingIntervalMonths), models.IntPtrTo32(ic.primaryPrice.BillingIntervalHours))
-	targetCadence := mrrhistory.Cadence(models.IntPtrTo32(price.BillingIntervalMonths), models.IntPtrTo32(price.BillingIntervalHours))
-	if primaryCadence == "" || targetCadence == "" || primaryCadence != targetCadence {
+	if !subscriptions.SamePriceCadence(ic.primaryPrice, price) {
+		return nil, nil, nil, subscriptions.ErrSubscriptionItemCadenceMismatch
+	}
+	isPrimaryItem := false
+	if excludeItemID != nil {
+		for _, it := range ic.liveItems {
+			if it.ID == *excludeItemID && it.IsPrimary {
+				isPrimaryItem = true
+				break
+			}
+		}
+	}
+	if !isPrimaryItem && ic.pendingPrimaryPrice != nil && !subscriptions.SamePriceCadence(ic.pendingPrimaryPrice, price) {
 		return nil, nil, nil, subscriptions.ErrSubscriptionItemCadenceMismatch
 	}
 	var qty *int
