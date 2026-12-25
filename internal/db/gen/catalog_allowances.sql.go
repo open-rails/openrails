@@ -425,6 +425,7 @@ WITH c AS (
                      AND sc.from_current_period_ends_at = s.current_period_ends_at
                      AND sc.occurred_at >= s.current_period_ends_at
                ) AS was_past_due
+        OFFSET 0
     ) closed_case
     CROSS JOIN LATERAL billing.project_sub_item_windows(
         CASE WHEN closed_case.was_past_due THEN 'past_due' ELSE s.status END,
@@ -528,6 +529,7 @@ WITH c AS (
                )))
                OR (sc.kind = 'item_updated' AND sc.subscription_item_id = l.subscription_item_id)
            )) AS superseded_at
+        OFFSET 0
     ) le
     CROSS JOIN LATERAL (
         SELECT LEAST(
@@ -653,6 +655,7 @@ WITH named AS (
                      AND sc.from_current_period_ends_at = s.current_period_ends_at
                      AND sc.occurred_at >= s.current_period_ends_at
                ) AS was_past_due
+        OFFSET 0
     ) closed_case
     CROSS JOIN LATERAL billing.project_sub_item_windows(
         CASE WHEN closed_case.was_past_due THEN 'past_due' ELSE s.status END,
@@ -763,6 +766,7 @@ WITH named AS (
                )))
                OR (sc.kind = 'item_updated' AND sc.subscription_item_id = l.subscription_item_id)
            )) AS superseded_at
+        OFFSET 0
     ) le
     CROSS JOIN LATERAL (
         SELECT LEAST(
@@ -785,6 +789,7 @@ WITH named AS (
                 ELSE 'infinity'::timestamptz
             END
         ) AS eff_end
+        OFFSET 0
     ) ef
     WHERE l.merchant_id = $1::uuid AND l.customer_id = ANY($2::uuid[])
       AND l.product_id IS NOT NULL AND l.source IS NULL AND l.amount >= 0

@@ -29,6 +29,7 @@ migration 0025_psp_deletions.up.sql sha256:1bfee55974515cc0b15ba84894fe962dab304
 migration 0026_configuration_unresolved.up.sql sha256:95b44b2123259cd5a3534859975297ad2f90a63d1b1cde5c37a53a1148e7f9dd
 migration 0027_merchant_provision_claim.up.sql sha256:e158f56c1e724977858a99b090191aa112b5472c10f5ac87f8f941397ca5b46e
 migration 0028_price_migration_item_cadence_blocked.up.sql sha256:94a00311399a5c4de4b63b91007aa407f76a366abbdb70f1f704e2a68d387d22
+migration 0029_inline_derive_invoice_line_end.up.sql sha256:61864e2730bb2533a184ec534765e7807848c684b1ea7a73b525304d5e8bbe69
 
 table billing.actions
   column id uuid NOT NULL DEFAULT uuidv7()
@@ -3936,70 +3937,62 @@ function billing.derive_invoice_line_end(text,timestamp with time zone,timestamp
    LANGUAGE sql
    IMMUTABLE PARALLEL SAFE
   AS $function$
-      WITH base AS (
-          SELECT
-              CASE WHEN period_ends_at IS NOT NULL AND (starts_at IS NULL OR period_ends_at > starts_at) THEN period_ends_at END AS pe,
-              CASE WHEN service_ends_at IS NOT NULL AND (starts_at IS NULL OR service_ends_at > starts_at) THEN service_ends_at END AS se,
-              CASE WHEN terms_from_due_at IS NOT NULL AND (starts_at IS NULL OR terms_from_due_at > starts_at) THEN terms_from_due_at END AS tfd,
-              CASE WHEN terms_due_at IS NOT NULL AND (starts_at IS NULL OR terms_due_at > starts_at) THEN terms_due_at END AS td
-      ), raw AS (
-          SELECT
-              base.pe,
-              base.se,
-              CASE
-                  WHEN billing_interval_months IS NOT NULL AND billing_interval_months > 0 AND access_duration_hours IS NULL THEN
-                      COALESCE(
-                          base.pe,
-                          base.se,
-                          CASE WHEN starts_at IS NOT NULL THEN ((starts_at AT TIME ZONE 'UTC') + make_interval(months => billing_interval_months)) AT TIME ZONE 'UTC' END
-                      )
-                  WHEN COALESCE(provider_access_default, false) THEN
-                      COALESCE(
-                          base.pe,
-                          base.se,
-                          base.tfd,
-                          base.td,
-                          CASE WHEN starts_at IS NOT NULL AND billing_interval_hours IS NOT NULL AND billing_interval_hours > 0
-                              THEN starts_at + make_interval(hours => billing_interval_hours) END
-                      )
-                  WHEN access_duration_hours IS NOT NULL AND access_duration_hours > 0 THEN
-                      COALESCE(
-                          CASE WHEN starts_at IS NOT NULL THEN starts_at + make_interval(hours => access_duration_hours) END,
-                          base.pe,
-                          base.se
-                      )
-                  WHEN calendar_anchor_at IS NOT NULL AND base.pe IS NOT NULL THEN
-                      base.pe
-                  ELSE
-                      COALESCE(
-                          base.pe,
-                          base.se,
-                          CASE WHEN starts_at IS NOT NULL AND billing_interval_hours IS NOT NULL AND billing_interval_hours > 0
-                              THEN starts_at + make_interval(hours => billing_interval_hours) END,
-                          base.tfd,
-                          base.td
-                      )
-              END AS cand
-          FROM base
-      )
       SELECT CASE
-          WHEN bill_kind = 'adjustment'
-               AND starts_at IS NOT NULL
-               AND raw.cand IS NOT NULL
-               AND COALESCE(raw.pe, raw.se) IS NOT NULL
-               AND raw.cand > COALESCE(raw.pe, raw.se)
-               AND (
-                   (billing_interval_hours IS NOT NULL AND billing_interval_hours > 0
-                    AND COALESCE(raw.pe, raw.se) < starts_at + make_interval(hours => billing_interval_hours))
-                   OR (billing_interval_months IS NOT NULL AND billing_interval_months > 0
-                       AND COALESCE(raw.pe, raw.se) < ((starts_at AT TIME ZONE 'UTC') + make_interval(months => billing_interval_months)) AT TIME ZONE 'UTC')
-                   OR ((billing_interval_hours IS NULL OR billing_interval_hours <= 0)
-                       AND (billing_interval_months IS NULL OR billing_interval_months <= 0))
-               )
-              THEN COALESCE(raw.pe, raw.se)
-          ELSE raw.cand
-      END
-      FROM raw;
+          WHEN NOT COALESCE(provider_access_default, false)
+               AND access_duration_hours IS NOT NULL AND access_duration_hours > 0 THEN
+              CASE
+                  WHEN starts_at IS NULL THEN
+                      COALESCE(period_ends_at, service_ends_at)
+                  WHEN bill_kind = 'adjustment'
+                       AND COALESCE(
+                           CASE WHEN period_ends_at > starts_at THEN period_ends_at END,
+                           CASE WHEN service_ends_at > starts_at THEN service_ends_at END
+                       ) < ((starts_at AT TIME ZONE 'UTC') + make_interval(hours => access_duration_hours)) AT TIME ZONE 'UTC'
+                       AND (
+                           (billing_interval_hours IS NOT NULL AND billing_interval_hours > 0
+                            AND COALESCE(
+                                CASE WHEN period_ends_at > starts_at THEN period_ends_at END,
+                                CASE WHEN service_ends_at > starts_at THEN service_ends_at END
+                            ) < ((starts_at AT TIME ZONE 'UTC') + make_interval(hours => billing_interval_hours)) AT TIME ZONE 'UTC')
+                           OR (billing_interval_months IS NOT NULL AND billing_interval_months > 0
+                               AND COALESCE(
+                                   CASE WHEN period_ends_at > starts_at THEN period_ends_at END,
+                                   CASE WHEN service_ends_at > starts_at THEN service_ends_at END
+                               ) < ((starts_at AT TIME ZONE 'UTC') + make_interval(months => billing_interval_months)) AT TIME ZONE 'UTC')
+                           OR ((billing_interval_hours IS NULL OR billing_interval_hours <= 0)
+                               AND (billing_interval_months IS NULL OR billing_interval_months <= 0))
+                       )
+                      THEN COALESCE(
+                          CASE WHEN period_ends_at > starts_at THEN period_ends_at END,
+                          CASE WHEN service_ends_at > starts_at THEN service_ends_at END
+                      )
+                  ELSE ((starts_at AT TIME ZONE 'UTC') + make_interval(hours => access_duration_hours)) AT TIME ZONE 'UTC'
+              END
+          ELSE
+              COALESCE(
+                  CASE WHEN period_ends_at IS NOT NULL AND (starts_at IS NULL OR period_ends_at > starts_at) THEN period_ends_at END,
+                  CASE WHEN service_ends_at IS NOT NULL AND (starts_at IS NULL OR service_ends_at > starts_at) THEN service_ends_at END,
+                  CASE
+                      WHEN billing_interval_months IS NOT NULL AND billing_interval_months > 0 AND access_duration_hours IS NULL THEN
+                          CASE WHEN starts_at IS NOT NULL
+                              THEN ((starts_at AT TIME ZONE 'UTC') + make_interval(months => billing_interval_months)) AT TIME ZONE 'UTC' END
+                      WHEN COALESCE(provider_access_default, false) THEN
+                          COALESCE(
+                              CASE WHEN terms_from_due_at IS NOT NULL AND (starts_at IS NULL OR terms_from_due_at > starts_at) THEN terms_from_due_at END,
+                              CASE WHEN terms_due_at IS NOT NULL AND (starts_at IS NULL OR terms_due_at > starts_at) THEN terms_due_at END,
+                              CASE WHEN starts_at IS NOT NULL AND billing_interval_hours IS NOT NULL AND billing_interval_hours > 0
+                                  THEN ((starts_at AT TIME ZONE 'UTC') + make_interval(hours => billing_interval_hours)) AT TIME ZONE 'UTC' END
+                          )
+                      ELSE
+                          COALESCE(
+                              CASE WHEN starts_at IS NOT NULL AND billing_interval_hours IS NOT NULL AND billing_interval_hours > 0
+                                  THEN ((starts_at AT TIME ZONE 'UTC') + make_interval(hours => billing_interval_hours)) AT TIME ZONE 'UTC' END,
+                              CASE WHEN terms_from_due_at IS NOT NULL AND (starts_at IS NULL OR terms_from_due_at > starts_at) THEN terms_from_due_at END,
+                              CASE WHEN terms_due_at IS NOT NULL AND (starts_at IS NULL OR terms_due_at > starts_at) THEN terms_due_at END
+                          )
+                  END
+              )
+      END;
   $function$
 
 function billing.derive_renewal_grace(interval)
