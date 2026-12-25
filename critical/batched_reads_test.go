@@ -720,7 +720,7 @@ func TestUndeclaredScheduleLands(t *testing.T) {
 			c.a.alpha.MerchantID().UUID(), later).Scan(&started), "its subscription states a start")
 		require.True(t, started.Equal(again.UTC().Truncate(24*time.Hour)), "its start is NMI's: %s", started)
 		expectedPeriodStart := again.Add(7 * claimDay).UTC()
-		windows, err := invoke[*billing.ListPage[billing.EntitlementGrant]](t.Context(), c.a.alpha, "ListEntitlementGrants", billing.EntitlementGrantListParams{CustomerIDs: []billing.CustomerID{m.customer}})
+		windows, err := invoke[*billing.ListPage[billing.EntitlementGrant]](t.Context(), c.a.alpha, "ListEntitlementGrants", billing.EntitlementGrantListParams{CustomerIDs: []billing.CustomerID{m.customer}, LiveOnly: true})
 		require.NoError(t, err)
 		paid := 0
 		for _, w := range windows.Items {
