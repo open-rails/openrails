@@ -34,6 +34,7 @@ type RiverJobInserter interface {
 type runtimeBinding struct {
 	mu           sync.RWMutex
 	inserter     RiverJobInserter
+	riverNow     func() time.Time
 	config       MerchantConfig
 	now          func() time.Time
 	notices      NoticeDestinations
@@ -89,6 +90,34 @@ func (d *DB) SetBusinessClock(now func() time.Time) {
 	d.river.mu.Lock()
 	defer d.river.mu.Unlock()
 	d.river.now = now
+}
+
+// SetRiverClock binds the clock River's scheduler uses for this runtime's
+// clients. Nil leaves River on real time.
+func (d *DB) SetRiverClock(now func() time.Time) {
+	if d == nil {
+		return
+	}
+	if d.river == nil {
+		d.river = &runtimeBinding{}
+	}
+	d.river.mu.Lock()
+	defer d.river.mu.Unlock()
+	d.river.riverNow = now
+}
+
+// RiverNow returns River's current time: the bound test clock when one is
+// injected on the runtime's River clients, else time.Now().
+func (d *DB) RiverNow() time.Time {
+	if d != nil && d.river != nil {
+		d.river.mu.RLock()
+		now := d.river.riverNow
+		d.river.mu.RUnlock()
+		if now != nil {
+			return now()
+		}
+	}
+	return time.Now()
 }
 
 // BusinessTimeOf returns the runtime's business time, with a known event time

@@ -14,6 +14,7 @@ import (
 type captureWakeInserter struct {
 	args river.JobArgs
 	opts *river.InsertOpts
+	now  func() time.Time
 }
 
 func (c *captureWakeInserter) Insert(_ context.Context, args river.JobArgs, opts *river.InsertOpts) (*rivertype.JobInsertResult, error) {
@@ -23,6 +24,13 @@ func (c *captureWakeInserter) Insert(_ context.Context, args river.JobArgs, opts
 }
 
 func (c *captureWakeInserter) Retry(_ context.Context, _ int64) error { return nil }
+
+func (c *captureWakeInserter) Now() time.Time {
+	if c.now != nil {
+		return c.now()
+	}
+	return time.Now()
+}
 
 func TestQueueIsolationAndPriorities(t *testing.T) {
 	t.Run("subscription_converge routes to dedicated converge queue with webhook ahead of background", func(t *testing.T) {
@@ -74,6 +82,18 @@ func TestQueueIsolationAndPriorities(t *testing.T) {
 		}, time.Second))
 		require.Equal(t, Queue, capObs.opts.Queue)
 		require.Equal(t, 2, capObs.opts.Priority)
+	})
+
+	t.Run("EnqueueWake schedules relative to the inserter clock", func(t *testing.T) {
+		fixed := time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC)
+		capClock := captureWakeInserter{now: func() time.Time { return fixed }}
+		require.NoError(t, EnqueueWake(t.Context(), &capClock, ProviderObjectObserveArgs{
+			MerchantID: uuid.New(),
+			PSPID:      uuid.New(),
+			ObjectKind: "price",
+			Ref:        "price_clock",
+		}, 0))
+		require.True(t, capClock.opts.ScheduledAt.Equal(fixed.Add(WakeDebounce)))
 	})
 
 	t.Run("phase 1 and 2a psp jobs run on billing queue at highest priority", func(t *testing.T) {

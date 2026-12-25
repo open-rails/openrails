@@ -526,8 +526,10 @@ func buildRuntime(ctx context.Context, cfg *billing.Config, database *db.DB, opt
 	}
 
 	// Fetch-and-converge wake-ups on OpenRails' bound River producer.
-	runtime.WebhookDispatcher.ConvergeEnqueuer = riverjobs.NewSubscriptionConvergeEnqueuer(runtime.RiverProducer)
-	runtime.WebhookDispatcher.ObserveEnqueuer = riverjobs.ProviderObjectObserveEnqueuer{Client: runtime.RiverProducer}
+	convergeEnqueuer := riverjobs.NewSubscriptionConvergeEnqueuer(runtime.RiverProducer)
+	convergeEnqueuer.Now = runtime.riverNow()
+	runtime.WebhookDispatcher.ConvergeEnqueuer = convergeEnqueuer
+	runtime.WebhookDispatcher.ObserveEnqueuer = riverjobs.ProviderObjectObserveEnqueuer{Client: runtime.RiverProducer, Now: runtime.riverNow()}
 
 	// Write-through provider intents. Producers post a durable intent and
 	// execute it inline through the SAME registry/runner the scheduled
