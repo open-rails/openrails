@@ -35,6 +35,7 @@ CROSS JOIN LATERAL (
                  AND sc.from_current_period_ends_at = s.current_period_ends_at
                  AND sc.occurred_at >= s.current_period_ends_at
            ) AS was_past_due
+    OFFSET 0
 ) closed_case
 {{- if eq .holders "true" }}
 CROSS JOIN LATERAL (

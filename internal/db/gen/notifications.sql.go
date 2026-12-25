@@ -218,6 +218,7 @@ WHERE current.merchant_id = $1::uuid AND current.customer_id = $2::uuid
                        AND sc.from_current_period_ends_at = s.current_period_ends_at
                        AND sc.occurred_at >= s.current_period_ends_at
                  ) AS was_past_due
+          OFFSET 0
       ) closed_case
       CROSS JOIN LATERAL billing.project_sub_item_windows(
           CASE WHEN closed_case.was_past_due THEN 'past_due' ELSE s.status END,
@@ -410,6 +411,7 @@ WITH sub_products AS (
                      AND sc.from_current_period_ends_at = s.current_period_ends_at
                      AND sc.occurred_at >= s.current_period_ends_at
                ) AS was_past_due
+        OFFSET 0
     ) closed_case
     CROSS JOIN LATERAL billing.project_sub_item_windows(
         CASE WHEN closed_case.was_past_due THEN 'past_due' ELSE s.status END,
@@ -496,6 +498,7 @@ WITH sub_products AS (
             l.provider_access_default, s.calendar_anchor_at, pt.from_due_at,
             CASE WHEN s.terms_source = 'order:' || o.id::text THEN s.terms_due_at END
         ) AS raw_end
+        OFFSET 0
     ) le
     CROSS JOIN LATERAL (
         SELECT LEAST(

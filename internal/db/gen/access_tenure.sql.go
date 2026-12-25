@@ -47,6 +47,7 @@ WITH windows AS (
                      AND sc.from_current_period_ends_at = s.current_period_ends_at
                      AND sc.occurred_at >= s.current_period_ends_at
                ) AS was_past_due
+        OFFSET 0
     ) closed_case
     CROSS JOIN LATERAL billing.project_sub_item_windows(
         CASE WHEN closed_case.was_past_due THEN 'past_due' ELSE s.status END,
@@ -181,6 +182,7 @@ WITH windows AS (
                )))
                OR (sc.kind = 'item_updated' AND sc.subscription_item_id = l.subscription_item_id)
            )) AS superseded_at
+        OFFSET 0
     ) le
     CROSS JOIN LATERAL unnest(p.entitlements) AS k(key)
     WHERE l.merchant_id = $3::uuid
