@@ -168,6 +168,16 @@ INSERT INTO billing.subscription_changes (
     sqlc.narg(from_quantity)::int, sqlc.narg(to_quantity)::int, sqlc.narg(to_due_at)::timestamptz, sqlc.narg(reason)::text
 );
 
+-- name: HasLiveSubscriptionAddons :one
+SELECT EXISTS (
+    SELECT 1
+    FROM billing.subscription_items
+    WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+      AND subscription_id = sqlc.arg(subscription_id)::uuid
+      AND NOT is_primary
+      AND removed_at IS NULL
+)::boolean;
+
 -- name: HasCustomerLiveSubscriptionItemConflict :one
 SELECT EXISTS (
     SELECT 1
