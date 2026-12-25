@@ -196,7 +196,7 @@ const listDuePSPReadAccounts = `-- name: ListDuePSPReadAccounts :many
 SELECT r.merchant_id, r.psp_id
 FROM billing.psp_reads r
 JOIN billing.merchants m ON m.id = r.merchant_id
-WHERE 'unverified' = ANY(r.reasons) AND r.due_at <= $1::timestamptz AND r.blocked_by IS NULL
+WHERE r.due_at <= $1::timestamptz AND r.blocked_by IS NULL
   AND m.status = 'active' AND m.deleted_at IS NULL
 GROUP BY r.merchant_id, r.psp_id
 ORDER BY min(r.due_at), r.merchant_id, r.psp_id
@@ -208,7 +208,7 @@ type ListDuePSPReadAccountsRow struct {
 	PspID      uuid.UUID
 }
 
-// CROSS-MERCHANT: recover missed verification wake-ups by merchant and PSP.
+// CROSS-MERCHANT: recover missed read wake-ups by merchant and PSP.
 func (q *Queries) ListDuePSPReadAccounts(ctx context.Context, now time.Time) ([]ListDuePSPReadAccountsRow, error) {
 	rows, err := q.db.Query(ctx, listDuePSPReadAccounts, now)
 	if err != nil {

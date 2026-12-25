@@ -135,12 +135,12 @@ WITH expedited AS (
 )
 SELECT DISTINCT psp_id FROM expedited ORDER BY psp_id;
 
--- CROSS-MERCHANT: recover missed verification wake-ups by merchant and PSP.
+-- CROSS-MERCHANT: recover missed read wake-ups by merchant and PSP.
 -- name: ListDuePSPReadAccounts :many
 SELECT r.merchant_id, r.psp_id
 FROM billing.psp_reads r
 JOIN billing.merchants m ON m.id = r.merchant_id
-WHERE 'unverified' = ANY(r.reasons) AND r.due_at <= sqlc.arg(now)::timestamptz AND r.blocked_by IS NULL
+WHERE r.due_at <= sqlc.arg(now)::timestamptz AND r.blocked_by IS NULL
   AND m.status = 'active' AND m.deleted_at IS NULL
 GROUP BY r.merchant_id, r.psp_id
 ORDER BY min(r.due_at), r.merchant_id, r.psp_id

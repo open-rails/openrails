@@ -63,9 +63,9 @@ func (w *PSPReadsWorker) Work(ctx context.Context, job *river.Job[jobargs.PSPRea
 		if wait == nil {
 			return nil
 		}
-		// A run queued Again, its reads done, leaves the PSP's waiting job
+		// A follow-up run, its reads done, leaves the PSP's waiting job
 		// to sleep for it: one job per PSP waits.
-		if job.Args.Again && pspJobs(workCtx, job.JobRow, rivertype.JobStateAvailable, rivertype.JobStatePending,
+		if job.Args.After != 0 && pspJobs(workCtx, job.JobRow, rivertype.JobStateAvailable, rivertype.JobStatePending,
 			rivertype.JobStateRetryable, rivertype.JobStateScheduled) {
 			return nil
 		}

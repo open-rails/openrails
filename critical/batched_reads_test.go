@@ -1067,7 +1067,7 @@ func TestReadShutdown(t *testing.T) {
 		}, time.Minute, 20*time.Millisecond, "the reads job asks NMI for the schedule's record")
 		// The 429 reaches the read, which backs the account off and waits. The
 		// landing's unverified notice may wake the job once it runs: that
-		// follow-up run (Again) only checks, each second, that this one reads.
+		// follow-up run (After != 0) only checks, each second, that this one reads.
 		time.Sleep(time.Second)
 		running, err := fleet.JobList(t.Context(), river.NewJobListParams().Kinds("openrails.psp_reads").States(rivertype.JobStateRunning))
 		require.NoError(t, err)
@@ -1075,7 +1075,7 @@ func TestReadShutdown(t *testing.T) {
 		for _, job := range running.Jobs {
 			var args jobargs.PSPReadsArgs
 			require.NoError(t, json.Unmarshal(job.EncodedArgs, &args))
-			if !args.Again {
+			if args.After == 0 {
 				held++
 			}
 		}
@@ -1099,7 +1099,7 @@ func TestOneReadsRun(t *testing.T) {
 		catchUpsSettled(t, fleet)
 		// A run queued again, with no other waiting, sleeps as the PSP's job
 		// until a later row is due.
-		asleep, err := fleet.Insert(t.Context(), jobargs.PSPReadsArgs{MerchantID: c.a.alpha.MerchantID().UUID(), PSPID: pspIDOf(t, c.a.alpha, "nmi").UUID(), Again: true},
+		asleep, err := fleet.Insert(t.Context(), jobargs.PSPReadsArgs{MerchantID: c.a.alpha.MerchantID().UUID(), PSPID: pspIDOf(t, c.a.alpha, "nmi").UUID(), After: 1},
 			&river.InsertOpts{ScheduledAt: riverNow(fleet).Add(time.Hour)})
 		require.NoError(t, err)
 
