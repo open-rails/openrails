@@ -3,6 +3,7 @@ package jobargs
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/google/uuid"
@@ -239,9 +240,9 @@ func (PSPCatchUpArgs) InsertOpts() river.InsertOpts {
 type PSPReadsArgs struct {
 	MerchantID uuid.UUID `json:"merchant_id" river:"unique"`
 	PSPID      uuid.UUID `json:"psp_id" river:"unique"`
-	// Again follows a run that was running when a read was queued: that run
+	// After is the reads job already running when this wake arrived: that run
 	// may have checked its queue before the read, so this one reads after it.
-	Again bool `json:"again,omitzero" river:"unique"`
+	After int64 `json:"after,omitempty" river:"unique"`
 }
 
 func (PSPReadsArgs) Kind() string { return KindPSPReads }
@@ -252,26 +253,22 @@ func (PSPReadsArgs) InsertOpts() river.InsertOpts {
 	return river.InsertOpts{Queue: Queue, Priority: 1, UniqueOpts: river.UniqueOpts{ByArgs: true, ByState: UniqueStates}}
 }
 
-// WakePSPReads runs the PSP's reads job now, in the transaction q runs in: one
-// asleep until a later row is due is woken; one running, which may have checked
-// its queue already, is followed by another run (Again), which waits for it.
+// WakePSPReads runs the PSP's reads job now, in the transaction q runs in. A
+// job not running is held by the insert until q commits and made available
+// now; one running may have checked its queue already, so a run chained After
+// it follows, which waits for it.
 func WakePSPReads(ctx context.Context, q *gen.Queries, merchantID, psp uuid.UUID) error {
-	res, err := db.InsertRiverJobWith(ctx, q, PSPReadsArgs{MerchantID: merchantID, PSPID: psp}, nil)
-	if err != nil || res == nil || !res.UniqueSkippedAsDuplicate || res.Job == nil {
-		return err
-	}
-	if res.Job.State == rivertype.JobStateRunning {
-		again, err := db.InsertRiverJobWith(ctx, q, PSPReadsArgs{MerchantID: merchantID, PSPID: psp, Again: true}, nil)
-		if err != nil || again == nil || !again.UniqueSkippedAsDuplicate || again.Job == nil {
+	args := PSPReadsArgs{MerchantID: merchantID, PSPID: psp}
+	for range maxWakeChain {
+		res, err := db.InsertRiverJobWith(ctx, q, args, nil)
+		if err != nil || !res.UniqueSkippedAsDuplicate || res.Job == nil {
 			return err
 		}
-		if s := again.Job.State; s != rivertype.JobStateScheduled && s != rivertype.JobStateRetryable {
-			return nil
+		if res.Job.State != rivertype.JobStateRunning {
+			_, err = db.RetryRiverJobWith(ctx, q, res.Job.ID)
+			return err
 		}
-		res = again
+		args.After = res.Job.ID
 	}
-	// Asleep until a later row is due (scheduled, retrying, or a short
-	// snooze River keeps available): it runs now.
-	_, err = db.RetryRiverJobWith(ctx, q, res.Job.ID)
-	return err
+	return fmt.Errorf("wake job %s: follow-up chain for psp %s exceeds %d running jobs", KindPSPReads, psp, maxWakeChain)
 }
