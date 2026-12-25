@@ -867,11 +867,13 @@ async function idle(page: Page) {
       __commits: number
       __lastCommit: number
       __chartChanges: number
+      __lastChartChange: number
       __chartLog: string[]
     }
     w.__commits = 0
     w.__lastCommit = performance.now()
     w.__chartChanges = 0
+    w.__lastChartChange = performance.now()
     w.__chartLog = []
     Object.assign(window, {
       __REACT_DEVTOOLS_GLOBAL_HOOK__: {
@@ -912,6 +914,7 @@ async function idle(page: Page) {
           [...r.addedNodes, ...r.removedNodes].some(holdsChart)
         ) {
           w.__chartChanges++
+          w.__lastChartChange = performance.now()
           const now =
             r.type === "attributes" && r.target instanceof Element
               ? r.target.getAttribute(r.attributeName ?? "")
@@ -954,18 +957,24 @@ async function idle(page: Page) {
           ),
         from
       ),
-    // settled: nothing in flight and nothing committed for 3 s, so every
-    // chart has drawn and animated.
+    // settled: nothing in flight and neither React commits nor chart DOM
+    // mutations for 3 s, so every chart has drawn and animated.
     settled: () =>
       expect
         .poll(
           async () =>
             seen.inflight === 0 &&
-            (await page_.evaluate(
-              () =>
-                performance.now() -
-                (window as unknown as { __lastCommit: number }).__lastCommit
-            )) > 3_000,
+            (await page_.evaluate(() => {
+              const w = window as unknown as {
+                __lastCommit: number
+                __lastChartChange: number
+              }
+              const now = performance.now()
+              return (
+                now - w.__lastCommit > 3_000 &&
+                now - w.__lastChartChange > 3_000
+              )
+            })),
           { timeout: 90_000, intervals: [500] }
         )
         .toBe(true),
