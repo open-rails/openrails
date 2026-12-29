@@ -779,10 +779,12 @@ LIMIT sqlc.arg(merchant_limit)::int;
 -- name: ListUpcomingAccessRenewalReminders :many
 -- Customers with a live non-staff grant ending within (now, reminder_before]
 -- whose overall live grant access for that product ends at that finite
--- deadline (no indefinite or later-ending live grant), who have an
--- access_renewal_required fact created on or before created_before and are not
--- erased. Callers verify open notice state, paid ownership, and staff grants
--- under customer lock before emitting access_renewal_reminder.
+-- deadline (no indefinite, staff, or later-ending live grant), who have an
+-- unresolved access_renewal_required fact created on or before created_before,
+-- have not already been sent access_renewal_reminder for that deadline in the
+-- current open cycle, and are not erased. Callers re-verify open notice state,
+-- paid ownership, and staff grants under customer lock before emitting
+-- access_renewal_reminder.
 WITH expiring_grants AS (
     SELECT DISTINCT pa.customer_id, pa.product_id
     FROM billing.product_access pa
@@ -801,6 +803,7 @@ live_tail AS (
     SELECT eg.customer_id,
            eg.product_id,
            bool_and(pa.ends_at IS NOT NULL) AS all_finite,
+           bool_or(COALESCE(pa.grant_reason, '') = 'staff') AS has_staff,
            max(pa.ends_at)::timestamptz AS ends_at
     FROM expiring_grants eg
     JOIN billing.product_access pa
@@ -818,6 +821,7 @@ FROM live_tail lt
 JOIN billing.customers c
   ON c.merchant_id = sqlc.arg(merchant_id)::uuid AND c.id = lt.customer_id
 WHERE lt.all_finite
+  AND NOT lt.has_staff
   AND lt.ends_at > sqlc.arg(now)::timestamptz
   AND lt.ends_at <= sqlc.arg(reminder_before)::timestamptz
   AND c.erased_at IS NULL
@@ -832,6 +836,34 @@ WHERE lt.all_finite
         AND ev.erased_at IS NULL
         AND ev.data->>'product_id' = 'prod_' || lt.product_id::text
         AND ev.occurred_at <= sqlc.arg(created_before)::timestamptz
+        AND NOT EXISTS (
+            SELECT 1
+            FROM billing.eventlog_events res
+            WHERE res.merchant_id = ev.merchant_id
+              AND res.subject_id = ev.subject_id
+              AND res.event_type = 'notice_resolved'
+              AND res.source = 'notification'
+              AND res.subject_type = 'customer'
+              AND res.erased_at IS NULL
+              AND res.data->>'notice_kind' = 'access_renewal_required'
+              AND res.data->>'product_id' = 'prod_' || lt.product_id::text
+              AND res.position > ev.position
+        )
+        AND NOT EXISTS (
+            SELECT 1
+            FROM billing.eventlog_events rem
+            WHERE rem.merchant_id = ev.merchant_id
+              AND rem.subject_id = ev.subject_id
+              AND rem.event_type = 'access_renewal_reminder'
+              AND rem.source = 'notification'
+              AND rem.subject_type = 'customer'
+              AND rem.erased_at IS NULL
+              AND rem.data->>'product_id' = 'prod_' || lt.product_id::text
+              AND rem.position > ev.position
+              AND CASE WHEN rem.data->>'ended_at' IS NOT NULL
+                  THEN (rem.data->>'ended_at')::timestamptz = lt.ends_at
+                  ELSE false END
+        )
   )
 ORDER BY lt.customer_id, lt.product_id
 LIMIT sqlc.arg(row_limit)::int;

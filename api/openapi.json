@@ -11222,7 +11222,8 @@
           "idempotency_key_reused",
           "invalid_param",
           "resource_conflict",
-          "resource_not_found"
+          "resource_not_found",
+          "service_unavailable"
         ],
         "x-openrails-error-sets": [
           "tier:merchant",

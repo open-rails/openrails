@@ -473,6 +473,7 @@ func TestAccessRenewalReminderAndWithdrawalsPG(t *testing.T) {
 	custStaffLater := uuid.New()
 	custLapse := uuid.New()
 	custAddon := uuid.New()
+	custExtendAfterRem := uuid.New()
 
 	// Wave A at t0:
 	// - custEligible: grace ends at t0 + 66h, discount valid until t0 + 66h
@@ -481,6 +482,7 @@ func TestAccessRenewalReminderAndWithdrawalsPG(t *testing.T) {
 	// - custStaffLater: grace ends at t0 + 66h (receives a live staff grant before t0 + 30h)
 	// - custLapse: grace ends at t0 + 66h (tested for RecordAccessEnded withdrawal)
 	// - custAddon: grace ends at t0 + 66h (tested for live non-primary subscription_items withdrawal)
+	// - custExtendAfterRem: grace ends at t0 + 66h (extended after 48h reminder fires -> stale reminder withdrawn)
 	grace66h := t0.Add(66 * time.Hour)
 	grace120h := t0.Add(120 * time.Hour)
 	earlyDiscountExp := t0.Add(20 * time.Hour)
@@ -494,6 +496,7 @@ func TestAccessRenewalReminderAndWithdrawalsPG(t *testing.T) {
 			{CustomerID: billing.CustomerID(custStaffLater)},
 			{CustomerID: billing.CustomerID(custLapse)},
 			{CustomerID: billing.CustomerID(custAddon)},
+			{CustomerID: billing.CustomerID(custExtendAfterRem)},
 		},
 	})
 	require.NoError(t, err)
@@ -536,10 +539,23 @@ func TestAccessRenewalReminderAndWithdrawalsPG(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, merchants, mid.UUID())
 
-	// Run Health (notifyPass) twice; reminder must fire ONCE for eligible customers only.
+	// Run Health (notifyPass) twice; reminder must fire ONCE for eligible customers only,
+	// and ListUpcomingAccessRenewalReminders must return 0 candidates on the second tick
+	// (preventing convergeScanCap starvation and redundant hourly locks).
 	eng := converge.NewConvergeEngine(database, clk)
 	_, err = eng.Health(staffCtx, mid)
 	require.NoError(t, err)
+
+	remainingAfterFirstPass, err := database.Gen(staffCtx).ListUpcomingAccessRenewalReminders(staffCtx, gen.ListUpcomingAccessRenewalRemindersParams{
+		MerchantID:     mid.UUID(),
+		Now:            now30,
+		ReminderBefore: now30.Add(subscriptions.AccessRenewalReminderLead),
+		CreatedBefore:  now30.Add(-subscriptions.AccessRenewalReminderMinAge),
+		RowLimit:       100,
+	})
+	require.NoError(t, err)
+	require.Empty(t, remainingAfterFirstPass, "already-reminded customers must be excluded by SQL candidate scan on subsequent ticks")
+
 	_, err = eng.Health(staffCtx, mid)
 	require.NoError(t, err)
 
@@ -554,6 +570,7 @@ func TestAccessRenewalReminderAndWithdrawalsPG(t *testing.T) {
 	require.Equal(t, 1, countReminders(custEligible), "eligible customer receives exactly one 48h reminder")
 	require.Equal(t, 1, countReminders(custExpiredOffer), "customer with expired offer receives reminder at standard price")
 	require.Equal(t, 1, countReminders(custLapse))
+	require.Equal(t, 1, countReminders(custExtendAfterRem))
 	require.Equal(t, 0, countReminders(custTooFar), ">48h out must not fire")
 	require.Equal(t, 0, countReminders(custTooYoung), "<24h after initial notice must not fire")
 	require.Equal(t, 0, countReminders(custStaffLater), "live staff grant must not fire")
@@ -667,4 +684,46 @@ func TestAccessRenewalReminderAndWithdrawalsPG(t *testing.T) {
 		},
 	}))
 	assertBothNoticesOpen(custAddon, false)
+
+	// Withdrawal 5 (NIT #1): extending a customer's grace deadline in a later wave
+	// updates access_renewal_required in place and withdraws the stale
+	// access_renewal_reminder from the earlier deadline so banners never contradict.
+	assertBothNoticesOpen(custExtendAfterRem, true)
+	extendedDeadline := now30.Add(7 * 24 * time.Hour)
+	extRes, err := svc.RequestAccessRenewal(staffCtx, "rem-wave-extend", billing.RequestAccessRenewalParams{
+		ProductID:   billing.ProductID(prodID),
+		GraceEndsAt: extendedDeadline,
+		Items:       []billing.RequestAccessRenewalItem{{CustomerID: billing.CustomerID(custExtendAfterRem)}},
+	})
+	require.NoError(t, err)
+	require.True(t, extRes.Items[0].NoticeQueued)
+
+	openReqAfterExt, err := notificationinbox.Open(staffCtx, q, custExtendAfterRem, notice.Product(prodID, notice.AccessRenewalRequired))
+	require.NoError(t, err)
+	openRemAfterExt, err := notificationinbox.Open(staffCtx, q, custExtendAfterRem, notice.Product(prodID, notice.AccessRenewalReminder))
+	require.NoError(t, err)
+	require.True(t, openReqAfterExt, "access_renewal_required remains open with the extended deadline")
+	require.False(t, openRemAfterExt, "stale access_renewal_reminder must be withdrawn when deadline updates")
+
+	// Also verify resolved access_renewal_required notices are excluded directly by SQL scan.
+	custResolvedOnly := uuid.New()
+	_, err = svc.RequestAccessRenewal(staffCtx, "rem-wave-resolved-only", billing.RequestAccessRenewalParams{
+		ProductID:   billing.ProductID(prodID),
+		GraceEndsAt: now30.Add(36 * time.Hour),
+		Items:       []billing.RequestAccessRenewalItem{{CustomerID: billing.CustomerID(custResolvedOnly)}},
+	})
+	require.NoError(t, err)
+	require.NoError(t, database.MerchantTx(staffCtx, func(ctx context.Context, tx pgx.Tx) error {
+		return notificationinbox.Resolve(ctx, database.NewWithPgxTx(tx).Gen(ctx), custResolvedOnly, now30.Add(time.Minute), notice.Product(prodID, notice.AccessRenewalRequired))
+	}))
+	candidatesForResolved, err := q.ListUpcomingAccessRenewalReminders(staffCtx, gen.ListUpcomingAccessRenewalRemindersParams{
+		MerchantID:     mid.UUID(),
+		CustomerID:     &custResolvedOnly,
+		Now:            now30.Add(25 * time.Hour),
+		ReminderBefore: now30.Add(25*time.Hour + subscriptions.AccessRenewalReminderLead),
+		CreatedBefore:  now30.Add(time.Hour),
+		RowLimit:       10,
+	})
+	require.NoError(t, err)
+	require.Empty(t, candidatesForResolved, "resolved access_renewal_required notice must be excluded by SQL scan")
 }

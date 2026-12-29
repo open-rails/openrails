@@ -819,7 +819,23 @@ func recordAccessRenewalNoticeTx(
 		return false, err
 	}
 	if open {
-		return notificationinbox.UpdateIfChanged(ctx, q, customerID, notice.AccessRenewalRequired, noticeData, now)
+		updated, err := notificationinbox.UpdateIfChanged(ctx, q, customerID, notice.AccessRenewalRequired, noticeData, now)
+		if err != nil {
+			return false, err
+		}
+		if updated {
+			// Withdraw any open pre-deadline reminder from an earlier wave so
+			// the customer never sees contradictory deadlines or rates.
+			reminderRef := notice.Product(prod.ID, notice.AccessRenewalReminder)
+			if remOpen, err := notificationinbox.Open(ctx, q, customerID, reminderRef); err != nil {
+				return false, err
+			} else if remOpen {
+				if err := notificationinbox.Resolve(ctx, q, customerID, now, reminderRef); err != nil {
+					return false, err
+				}
+			}
+		}
+		return updated, nil
 	}
 	raw, err := json.Marshal(noticeData)
 	if err != nil {

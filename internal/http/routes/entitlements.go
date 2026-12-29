@@ -60,7 +60,7 @@ var entitlementsRoutes = []Route{
 			"are returned as skipped_paid, and customers holding a live staff grant covering params.ProductID or its " +
 			"tier group are returned as skipped_staff, with zero writes and zero notices. Set params.DryRun to preview " +
 			"exact per-item outcomes without mutating state. idempotencyKey is required when params.DryRun is false.",
-		Request: billing.RequestAccessRenewalParams{}, Responses: []Reply{{200, billing.RequestAccessRenewalResult{}}}, Errors: codes("authentication_required", "discount_exhausted", "discount_expired", "discount_invalid", "discount_not_applicable", "idempotency_key_in_use", "idempotency_key_required", "idempotency_key_reused", "invalid_param", "resource_conflict", "resource_not_found"), Handler: h(handlers.RequestAccessRenewal), Service: (*service.Service).RequestAccessRenewal},
+		Request: billing.RequestAccessRenewalParams{}, Responses: []Reply{{200, billing.RequestAccessRenewalResult{}}}, Errors: codes("authentication_required", "discount_exhausted", "discount_expired", "discount_invalid", "discount_not_applicable", "idempotency_key_in_use", "idempotency_key_required", "idempotency_key_reused", "invalid_param", "resource_conflict", "resource_not_found", "service_unavailable"), Handler: h(handlers.RequestAccessRenewal), Service: (*service.Service).RequestAccessRenewal},
 	{Method: POST, Path: "/v1/entitlement-grants/{id}/revoke", Group: Admin, Auth: AuthMerchant, Name: "RevokeEntitlementGrant", Level: LevelUpdate,
 		Doc: "RevokeEntitlementGrant takes back a product a customer holds, with params.Reason; a window not yet " +
 			"started is removed. Revoking again changes nothing. A window of a subscription that still bills is " +
