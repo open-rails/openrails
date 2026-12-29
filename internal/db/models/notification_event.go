@@ -91,6 +91,11 @@ const (
 	// subscribing before then keeps access (and applies any attached
 	// grandfathered discount automatically at checkout).
 	NotificationAccessRenewalRequired NotificationEventType = "access_renewal_required"
+
+	// Final reminder sent automatically within 48 hours of ended_at when an
+	// access_renewal_required notice is still open and the customer has not
+	// subscribed.
+	NotificationAccessRenewalReminder NotificationEventType = "access_renewal_reminder"
 )
 
 // NotificationEvent is a customer billing fact written in the domain transaction.

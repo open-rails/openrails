@@ -833,6 +833,14 @@ func sortedUniqueIDs(ids []uuid.UUID) []uuid.UUID {
 	return slices.Compact(sorted)
 }
 
+// LockDiscountsForRead locks each discount strictly in ascending UUID order
+// (FOR SHARE when uncapped, FOR UPDATE when capped) so multi-customer batch
+// transactions acquire discount locks after all customer and checkout locks
+// without lock-order inversion.
+func LockDiscountsForRead(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, ids []uuid.UUID) ([]gen.BillingDiscount, error) {
+	return lockDiscountsForRead(ctx, q, merchantID, ids)
+}
+
 // lockDiscountsForRead locks each discount strictly in ascending UUID order
 // (FOR SHARE when uncapped, FOR UPDATE when capped) so mixed capped/uncapped
 // sets never invert lock order.
@@ -896,6 +904,11 @@ func betterCustomerDiscount(a gen.BillingCustomerDiscount, ap *Applied, b gen.Bi
 		return a.CreatedAt.Before(b.CreatedAt)
 	}
 	return bytes.Compare(a.ID[:], b.ID[:]) < 0
+}
+
+// ClampExpiresAt returns the earlier of a and b (treating nil as unbounded).
+func ClampExpiresAt(a, b *time.Time) *time.Time {
+	return clampExpiresAt(a, b)
 }
 
 func clampExpiresAt(a, b *time.Time) *time.Time {

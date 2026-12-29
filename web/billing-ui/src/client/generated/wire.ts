@@ -1329,6 +1329,7 @@ export type DeclaredAdminGrant = {
   source_id?: string
   starts_at?: string
   ends_at?: string
+  note?: string
 }
 
 export type DeclaredBilling = {
@@ -3654,7 +3655,7 @@ export type RequestAccessRenewalItem = {
 
 export type RequestAccessRenewalItemResult = {
   customer_id: string
-  outcome: "scheduled" | "skipped_paid"
+  outcome: "scheduled" | "skipped_paid" | "skipped_staff"
   grace_ends_at?: string
   grant_id: string | null
   shortened_grants: number

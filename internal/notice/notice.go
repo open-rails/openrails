@@ -100,6 +100,7 @@ const (
 	CollectionStopped     = "invoice_collection_stopped"
 	AccessEnded           = "subscription_ended"
 	AccessRenewalRequired = "access_renewal_required"
+	AccessRenewalReminder = "access_renewal_reminder"
 )
 
 const (
@@ -126,6 +127,12 @@ func InvoiceKey(id uuid.UUID, kind string) string { return "invoice:" + id.Strin
 // AccessRenewalKey is the ongoing access-renewal notice for a product.
 func AccessRenewalKey(productID uuid.UUID) string { return "access_renewal:" + productID.String() }
 
+// AccessRenewalReminderKey is the ongoing pre-deadline access-renewal reminder
+// notice for a product.
+func AccessRenewalReminderKey(productID uuid.UUID) string {
+	return "access_renewal_reminder:" + productID.String()
+}
+
 // Of is the change a fact of eventType with data, logged as eventID
 // (ntf_<id>), makes to an ongoing notice; false when it changes none, a fact
 // that tells once included (OneTime). Payment issues a customer met in
@@ -150,8 +157,9 @@ func Of(eventType string, data models.NotificationData, eventID string) (Change,
 		if !data.AccessEnded {
 			return Change{}, false
 		}
-	case kind == AccessRenewalRequired:
-		// Ongoing under access_renewal:<product_id> when ProductID is set.
+	case kind == AccessRenewalRequired || kind == AccessRenewalReminder:
+		// Ongoing under access_renewal:<product_id> or
+		// access_renewal_reminder:<product_id> when ProductID is set.
 	case kind == subscriptionRenewed && eventType != Updated:
 		if !data.DowngradeApplied {
 			return Change{}, false
@@ -194,6 +202,8 @@ func subjectKey(data models.NotificationData, kind string) (string, bool) {
 		return InvoiceKey(data.InvoiceID.UUID(), kind), true
 	case kind == AccessRenewalRequired && !data.ProductID.IsZero():
 		return AccessRenewalKey(data.ProductID.UUID()), true
+	case kind == AccessRenewalReminder && !data.ProductID.IsZero():
+		return AccessRenewalReminderKey(data.ProductID.UUID()), true
 	}
 	return "", false
 }
@@ -224,6 +234,8 @@ func (r Ref) Key() string {
 		return InvoiceKey(r.Invoice, r.Kind)
 	case r.Kind == AccessRenewalRequired && r.Product != uuid.Nil:
 		return AccessRenewalKey(r.Product)
+	case r.Kind == AccessRenewalReminder && r.Product != uuid.Nil:
+		return AccessRenewalReminderKey(r.Product)
 	}
 	return ""
 }

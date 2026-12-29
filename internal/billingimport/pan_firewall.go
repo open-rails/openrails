@@ -72,7 +72,7 @@ func rejectDeclaredPANs(book DeclaredBilling) error {
 		}
 	}
 	for i, grant := range book.AdminGrants {
-		if err := scan(fmt.Sprintf("admin_grants[%d]", i), grant.SourceID); err != nil {
+		if err := scan(fmt.Sprintf("admin_grants[%d]", i), grant.SourceID, grant.Note); err != nil {
 			return err
 		}
 	}

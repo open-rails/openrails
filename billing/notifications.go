@@ -51,7 +51,7 @@ func CustomerNotificationActionRequested(kind string) bool {
 	switch kind {
 	case "payment_method_failed", "payment_method_update_required", "payment_authentication_required",
 		"invoice_due", "invoice_overdue", "invoice_collection_stopped", "account_delinquent",
-		"balance_low", "balance_depleted", "receivable_high", "access_renewal_required":
+		"balance_low", "balance_depleted", "receivable_high", "access_renewal_required", "access_renewal_reminder":
 		return true
 	default:
 		return false
@@ -189,4 +189,11 @@ type NotificationData struct {
 	// kind about SubscriptionID or InvoiceID. An update carries the notice's
 	// whole content.
 	NoticeKind string `json:"notice_kind,omitempty"`
+
+	// Access renewal discount context (access_renewal_required,
+	// access_renewal_reminder): the attached discount's ID, duration
+	// (forever, once, repeating), and effective claim deadline.
+	DiscountID        DiscountID       `json:"discount_id,omitzero"`
+	DiscountDuration  DiscountDuration `json:"discount_duration,omitempty"`
+	DiscountExpiresAt *time.Time       `json:"discount_expires_at,omitempty"`
 }

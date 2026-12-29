@@ -287,23 +287,36 @@ WHERE m.status = 'active' AND m.deleted_at IS NULL AND m.id > $1::uuid
                AND (e.ends_at IS NOT NULL OR e.revoked_at IS NOT NULL)
                AND LEAST(COALESCE(e.ends_at, 'infinity'::timestamptz), COALESCE(e.revoked_at, 'infinity'::timestamptz)) > $6::timestamptz
                AND LEAST(COALESCE(e.ends_at, 'infinity'::timestamptz), COALESCE(e.revoked_at, 'infinity'::timestamptz)) <= $7::timestamptz)
+    OR EXISTS (SELECT 1 FROM billing.product_access e WHERE e.merchant_id = m.id AND e.deleted_at IS NULL
+               AND (e.ends_at IS NOT NULL OR e.revoked_at IS NOT NULL)
+               AND LEAST(COALESCE(e.ends_at, 'infinity'::timestamptz), COALESCE(e.revoked_at, 'infinity'::timestamptz)) > $7::timestamptz
+               AND LEAST(COALESCE(e.ends_at, 'infinity'::timestamptz), COALESCE(e.revoked_at, 'infinity'::timestamptz)) <= $8::timestamptz
+               AND e.source_type = 'grant' AND e.revoked_at IS NULL AND COALESCE(e.grant_reason, '') <> 'staff'
+               AND EXISTS (SELECT 1 FROM billing.eventlog_events ev
+                           WHERE ev.merchant_id = e.merchant_id
+                             AND ev.subject_id = e.customer_id::text
+                             AND ev.event_type = 'access_renewal_required'
+                             AND ev.source = 'notification'
+                             AND ev.subject_type = 'customer'
+                             AND ev.erased_at IS NULL))
     OR EXISTS (SELECT 1 FROM billing.subscriptions s WHERE s.merchant_id = m.id AND s.deleted_at IS NULL
                AND ((s.status = 'ended' AND s.ended_at > $6::timestamptz AND s.ended_at <= $7::timestamptz)
                  OR (s.status = 'active' AND s.cancel_at_period_end AND s.current_period_ends_at > $6::timestamptz AND s.current_period_ends_at <= $7::timestamptz)
                  OR (s.status = 'past_due' AND s.current_period_ends_at IS NOT NULL AND s.current_period_ends_at <= $7::timestamptz))))
 ORDER BY m.id
-LIMIT $8::int
+LIMIT $9::int
 `
 
 type ListHealthMerchantsParams struct {
-	AfterMerchantID uuid.UUID
-	Types           []string
-	HeldBefore      time.Time
-	ActiveSince     time.Time
-	StuckBefore     time.Time
-	LapsedSince     time.Time
-	Now             time.Time
-	MerchantLimit   int32
+	AfterMerchantID       uuid.UUID
+	Types                 []string
+	HeldBefore            time.Time
+	ActiveSince           time.Time
+	StuckBefore           time.Time
+	LapsedSince           time.Time
+	Now                   time.Time
+	RenewalReminderBefore time.Time
+	MerchantLimit         int32
 }
 
 // CROSS-MERCHANT: the merchants whose health incidents may have changed since
@@ -320,6 +333,7 @@ func (q *Queries) ListHealthMerchants(ctx context.Context, arg ListHealthMerchan
 		arg.StuckBefore,
 		arg.LapsedSince,
 		arg.Now,
+		arg.RenewalReminderBefore,
 		arg.MerchantLimit,
 	)
 	if err != nil {
@@ -1218,6 +1232,109 @@ func (q *Queries) ListUnresolvedScheduleSubscriptions(ctx context.Context, arg L
 	for rows.Next() {
 		var i ListUnresolvedScheduleSubscriptionsRow
 		if err := rows.Scan(&i.IncidentID, &i.SubscriptionID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listUpcomingAccessRenewalReminders = `-- name: ListUpcomingAccessRenewalReminders :many
+WITH expiring_grants AS (
+    SELECT DISTINCT pa.customer_id, pa.product_id
+    FROM billing.product_access pa
+    WHERE pa.merchant_id = $1::uuid
+      AND ($6::uuid IS NULL OR pa.customer_id = $6::uuid)
+      AND pa.deleted_at IS NULL
+      AND (pa.ends_at IS NOT NULL OR pa.revoked_at IS NOT NULL)
+      AND LEAST(COALESCE(pa.ends_at, 'infinity'::timestamptz), COALESCE(pa.revoked_at, 'infinity'::timestamptz)) > $2::timestamptz
+      AND LEAST(COALESCE(pa.ends_at, 'infinity'::timestamptz), COALESCE(pa.revoked_at, 'infinity'::timestamptz)) <= $3::timestamptz
+      AND pa.source_type = 'grant'
+      AND pa.revoked_at IS NULL
+      AND COALESCE(pa.grant_reason, '') <> 'staff'
+      AND pa.starts_at <= $2::timestamptz
+),
+live_tail AS (
+    SELECT eg.customer_id,
+           eg.product_id,
+           bool_and(pa.ends_at IS NOT NULL) AS all_finite,
+           max(pa.ends_at)::timestamptz AS ends_at
+    FROM expiring_grants eg
+    JOIN billing.product_access pa
+      ON pa.merchant_id = $1::uuid
+     AND pa.customer_id = eg.customer_id
+     AND pa.product_id = eg.product_id
+     AND pa.deleted_at IS NULL
+     AND pa.revoked_at IS NULL
+     AND pa.starts_at <= $2::timestamptz
+     AND (pa.ends_at IS NULL OR pa.ends_at > $2::timestamptz)
+    GROUP BY eg.customer_id, eg.product_id
+)
+SELECT lt.customer_id, lt.product_id, lt.ends_at
+FROM live_tail lt
+JOIN billing.customers c
+  ON c.merchant_id = $1::uuid AND c.id = lt.customer_id
+WHERE lt.all_finite
+  AND lt.ends_at > $2::timestamptz
+  AND lt.ends_at <= $3::timestamptz
+  AND c.erased_at IS NULL
+  AND EXISTS (
+      SELECT 1
+      FROM billing.eventlog_events ev
+      WHERE ev.merchant_id = $1::uuid
+        AND ev.subject_id = lt.customer_id::text
+        AND ev.event_type = 'access_renewal_required'
+        AND ev.source = 'notification'
+        AND ev.subject_type = 'customer'
+        AND ev.erased_at IS NULL
+        AND ev.data->>'product_id' = 'prod_' || lt.product_id::text
+        AND ev.occurred_at <= $4::timestamptz
+  )
+ORDER BY lt.customer_id, lt.product_id
+LIMIT $5::int
+`
+
+type ListUpcomingAccessRenewalRemindersParams struct {
+	MerchantID     uuid.UUID
+	Now            time.Time
+	ReminderBefore time.Time
+	CreatedBefore  time.Time
+	RowLimit       int32
+	CustomerID     *uuid.UUID
+}
+
+type ListUpcomingAccessRenewalRemindersRow struct {
+	CustomerID uuid.UUID
+	ProductID  uuid.UUID
+	EndsAt     time.Time
+}
+
+// Customers with a live non-staff grant ending within (now, reminder_before]
+// whose overall live grant access for that product ends at that finite
+// deadline (no indefinite or later-ending live grant), who have an
+// access_renewal_required fact created on or before created_before and are not
+// erased. Callers verify open notice state, paid ownership, and staff grants
+// under customer lock before emitting access_renewal_reminder.
+func (q *Queries) ListUpcomingAccessRenewalReminders(ctx context.Context, arg ListUpcomingAccessRenewalRemindersParams) ([]ListUpcomingAccessRenewalRemindersRow, error) {
+	rows, err := q.db.Query(ctx, listUpcomingAccessRenewalReminders,
+		arg.MerchantID,
+		arg.Now,
+		arg.ReminderBefore,
+		arg.CreatedBefore,
+		arg.RowLimit,
+		arg.CustomerID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListUpcomingAccessRenewalRemindersRow
+	for rows.Next() {
+		var i ListUpcomingAccessRenewalRemindersRow
+		if err := rows.Scan(&i.CustomerID, &i.ProductID, &i.EndsAt); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

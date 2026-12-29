@@ -1120,12 +1120,42 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
 ORDER BY id DESC
 LIMIT 1;
 
+-- name: CustomerHasLiveStaffGrant :one
+-- Whether the customer holds a live staff grant (grant_reason = 'staff')
+-- covering product_id or another product in tier_group at now.
+SELECT EXISTS (
+    SELECT 1
+    FROM billing.product_access pa
+    JOIN billing.products p ON p.merchant_id = pa.merchant_id AND p.id = pa.product_id
+    WHERE pa.merchant_id = sqlc.arg(merchant_id)::uuid
+      AND pa.customer_id = sqlc.arg(customer_id)::uuid
+      AND pa.source_type = 'grant'
+      AND pa.grant_reason = 'staff'
+      AND pa.revoked_at IS NULL
+      AND pa.deleted_at IS NULL
+      AND pa.starts_at <= sqlc.arg(now)::timestamptz
+      AND (pa.ends_at IS NULL OR pa.ends_at > sqlc.arg(now)::timestamptz)
+      AND (pa.product_id = sqlc.arg(product_id)::uuid
+           OR (sqlc.narg(tier_group)::text IS NOT NULL
+               AND p.tier_group = sqlc.narg(tier_group)::text))
+)::boolean;
+
+-- name: UpdateProductAccessNote :exec
+-- Updates the optional audit note on a free grant window in place.
+UPDATE billing.product_access
+SET note = sqlc.narg(note)::text,
+    updated_at = sqlc.arg(now)::timestamptz
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND id = sqlc.arg(id)::uuid
+  AND source_type = 'grant';
+
 -- name: BoundGrantsForRenewal :many
--- Bounds every live free grant of (customer_id, product_id) that extends past
--- grace_ends_at (or is indefinite): future-starting grants with
+-- Bounds every live non-staff free grant of (customer_id, product_id) that
+-- extends past grace_ends_at (or is indefinite): future-starting grants with
 -- starts_at >= grace_ends_at are soft-deleted; started or earlier-starting
--- grants are bounded to grace_ends_at with requested_ends_at set so they never
--- comp-roll and never block checkout.
+-- grants are bounded to grace_ends_at with requested_ends_at set so
+-- ListDurationCompWindowsEndingAfter never comp-rolls bounded grants past
+-- paid renewals and they never block checkout.
 UPDATE billing.product_access pa SET
     ends_at = CASE WHEN pa.starts_at < sqlc.arg(grace_ends_at)::timestamptz
         THEN sqlc.arg(grace_ends_at)::timestamptz ELSE pa.ends_at END,
@@ -1142,6 +1172,7 @@ WHERE pa.merchant_id = sqlc.arg(merchant_id)::uuid
   AND pa.customer_id = sqlc.arg(customer_id)::uuid
   AND pa.product_id = sqlc.arg(product_id)::uuid
   AND pa.source_type = 'grant'
+  AND COALESCE(pa.grant_reason, '') <> 'staff'
   AND pa.revoked_at IS NULL
   AND pa.deleted_at IS NULL
   AND (pa.ends_at IS NULL OR pa.ends_at > sqlc.arg(grace_ends_at)::timestamptz)

@@ -47,6 +47,12 @@ func ScheduleRenewalGraceTx(ctx context.Context, q *gen.Queries, merchantID, cus
 		if recorded.DeletedAt != nil {
 			return RenewalGraceResult{}, ErrGrantedWindowRemoved
 		}
+		// Return before bounding so replaying an older wave's key can never
+		// shorten a newer wave's grace grant.
+		id := recorded.ID
+		return RenewalGraceResult{
+			GrantID: &id,
+		}, nil
 	}
 
 	bounded, err := q.BoundGrantsForRenewal(ctx, gen.BoundGrantsForRenewalParams{
@@ -69,15 +75,6 @@ func ScheduleRenewalGraceTx(ctx context.Context, q *gen.Queries, merchantID, cus
 		if err := servicelog.EndAccess(ctx, q, merchantID, ids); err != nil {
 			return RenewalGraceResult{}, err
 		}
-	}
-
-	if recErr == nil {
-		id := recorded.ID
-		return RenewalGraceResult{
-			GrantID:         &id,
-			ShortenedGrants: shortened,
-			Mutated:         mutated,
-		}, nil
 	}
 
 	live, err := q.ListLiveGrantsForProduct(ctx, gen.ListLiveGrantsForProductParams{
@@ -149,6 +146,13 @@ func PreviewRenewalGrace(ctx context.Context, q *gen.Queries, merchantID, custom
 		}
 	}
 
+	if recorded != nil {
+		id := recorded.ID
+		return RenewalGraceResult{
+			GrantID: &id,
+		}, nil
+	}
+
 	live, err := q.ListLiveGrantsForProduct(ctx, gen.ListLiveGrantsForProductParams{
 		MerchantID: merchantID,
 		CustomerID: customerID,
@@ -158,13 +162,6 @@ func PreviewRenewalGrace(ctx context.Context, q *gen.Queries, merchantID, custom
 		return RenewalGraceResult{}, err
 	}
 	shortened := countGrantsExtendingPast(live, graceEndsAt)
-	if recorded != nil {
-		id := recorded.ID
-		return RenewalGraceResult{
-			GrantID:         &id,
-			ShortenedGrants: shortened,
-		}, nil
-	}
 	var grantID *uuid.UUID
 	if id, ok := coveringGrantIDAfterBounding(live, now, graceEndsAt); ok {
 		grantID = &id
@@ -178,6 +175,9 @@ func PreviewRenewalGrace(ctx context.Context, q *gen.Queries, merchantID, custom
 func countGrantsExtendingPast(live []gen.BillingProductAccess, graceEndsAt time.Time) int {
 	n := 0
 	for _, g := range live {
+		if g.GrantReason != nil && *g.GrantReason == string(models.GrantReasonStaff) {
+			continue
+		}
 		if g.EndsAt == nil || g.EndsAt.After(graceEndsAt) {
 			n++
 		}

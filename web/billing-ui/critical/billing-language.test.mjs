@@ -873,34 +873,35 @@ describe("@openrails/billing-ui built-in language & lazy locale loading", () => 
     }
   })
 
-  it("recognizes access_renewal_required notices and maps their action to resubscribe", async () => {
-    const item = {
-      kind: "openrails.access_renewal_required",
-      data: {
-        title: "Action required: renew your Pro access",
-        body: "Your Pro access ends on January 15, 2027.",
-        fields: [],
-      },
-    }
-    assert.equal(isBillingNotification(item), true)
-    assert.equal(billingNotificationAction(item), "resubscribe")
+  it("recognizes access_renewal_required and access_renewal_reminder notices and maps their action to resubscribe", async () => {
+    for (const [kind, title] of [
+      ["openrails.access_renewal_required", "Action required: renew your Pro access"],
+      ["openrails.access_renewal_reminder", "Final reminder: your Pro access ends on January 15, 2027"],
+    ]) {
+      const item = {
+        kind,
+        data: {
+          title,
+          body: "Your Pro access ends on January 15, 2027.",
+          fields: [],
+        },
+      }
+      assert.equal(isBillingNotification(item), true)
+      assert.equal(billingNotificationAction(item), "resubscribe")
 
-    const mounted = await mount(
-      React.createElement(BillingNotification, {
-        item,
-        actions: { resubscribe: "/plans" },
-      })
-    )
-    try {
-      assert.ok(
-        mounted.container.textContent.includes(
-          "Action required: renew your Pro access"
-        )
+      const mounted = await mount(
+        React.createElement(BillingNotification, {
+          item,
+          actions: { resubscribe: "/plans" },
+        })
       )
-      const link = mounted.container.querySelector("a")
-      assert.equal(link?.getAttribute("href"), "/plans")
-    } finally {
-      await mounted.unmount()
+      try {
+        assert.ok(mounted.container.textContent.includes(title))
+        const link = mounted.container.querySelector("a")
+        assert.equal(link?.getAttribute("href"), "/plans")
+      } finally {
+        await mounted.unmount()
+      }
     }
   })
 

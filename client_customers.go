@@ -47,12 +47,13 @@ func (g Entitlements) Grant(ctx context.Context, grants []billing.CreateEntitlem
 	return out.Items, err
 }
 
-// RequestRenewal transitions up to billing.MaxBatchItems customers onto a
-// finite grace window for params.ProductID ending at params.GraceEndsAt,
-// optionally attaching an active discount and queuing an
-// access_renewal_required notice. Customers already holding live paid ownership
-// are skipped untouched. Pass WithIdempotencyKey (required when DryRun is
-// false) so retries replay safely.
+// RequestRenewal transitions up to billing.MaxBatchItems customers atomically
+// onto a finite grace window for params.ProductID ending at each item's
+// GraceEndsAt (defaulting to params.GraceEndsAt), optionally attaching an
+// active discount and queuing an access_renewal_required notice (followed by
+// an automatic 48-hour access_renewal_reminder). Customers already holding
+// live paid ownership or a live staff grant are skipped untouched. Pass
+// WithIdempotencyKey (required when DryRun is false) so retries replay safely.
 func (g Entitlements) RequestRenewal(ctx context.Context, params billing.RequestAccessRenewalParams, opts ...CallOption) (*billing.RequestAccessRenewalResult, error) {
 	key := resolveCallOptions(opts).idempotencyKey
 	return call[*billing.RequestAccessRenewalResult](ctx, g.c, "POST /v1/entitlement-grants/request-renewal", nil, key, params)

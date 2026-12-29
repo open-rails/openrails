@@ -240,6 +240,7 @@ pkg openrails/billing, const AccessNone AccessLevel = "none"
 pkg openrails/billing, const AccessRead AccessLevel = "read"
 pkg openrails/billing, const AccessRenewalOutcomeScheduled AccessRenewalOutcome = "scheduled"
 pkg openrails/billing, const AccessRenewalOutcomeSkippedPaid AccessRenewalOutcome = "skipped_paid"
+pkg openrails/billing, const AccessRenewalOutcomeSkippedStaff AccessRenewalOutcome = "skipped_staff"
 pkg openrails/billing, const AccessUpdate AccessLevel = "update"
 pkg openrails/billing, const AccountingAccrual AccountingBasis = "accrual"
 pkg openrails/billing, const AccountingCash AccountingBasis = "cash"
@@ -2749,6 +2750,7 @@ pkg openrails/billing, type DeclaredAccessWindow struct, StartsAt time.Time `jso
 pkg openrails/billing, type DeclaredAdminGrant struct
 pkg openrails/billing, type DeclaredAdminGrant struct, Customer CustomerID `json:"customer"`
 pkg openrails/billing, type DeclaredAdminGrant struct, EndsAt *time.Time `json:"ends_at,omitempty"`
+pkg openrails/billing, type DeclaredAdminGrant struct, Note string `json:"note,omitempty"`
 pkg openrails/billing, type DeclaredAdminGrant struct, Product ProductID `json:"product"`
 pkg openrails/billing, type DeclaredAdminGrant struct, SourceID string `json:"source_id"`
 pkg openrails/billing, type DeclaredAdminGrant struct, StartsAt time.Time `json:"starts_at,omitzero"`
@@ -4038,6 +4040,9 @@ pkg openrails/billing, type NotificationData struct, BillingIntervalMonths *int 
 pkg openrails/billing, type NotificationData struct, CollectionMethod InvoiceCollectionMethod `json:"collection_method,omitempty"`
 pkg openrails/billing, type NotificationData struct, Currency catalog.Currency `json:"currency,omitempty"`
 pkg openrails/billing, type NotificationData struct, DeclineOutcome string `json:"decline_outcome,omitempty"`
+pkg openrails/billing, type NotificationData struct, DiscountDuration DiscountDuration `json:"discount_duration,omitempty"`
+pkg openrails/billing, type NotificationData struct, DiscountExpiresAt *time.Time `json:"discount_expires_at,omitempty"`
+pkg openrails/billing, type NotificationData struct, DiscountID DiscountID `json:"discount_id,omitzero"`
 pkg openrails/billing, type NotificationData struct, DowngradeApplied bool `json:"downgrade_applied,omitempty"`
 pkg openrails/billing, type NotificationData struct, DueAt *time.Time `json:"due_at,omitempty"`
 pkg openrails/billing, type NotificationData struct, EffectiveAt *time.Time `json:"effective_at,omitempty"`

@@ -127,9 +127,51 @@ func Open(ctx context.Context, q *gen.Queries, customer uuid.UUID, ref notice.Re
 	return found && !last.Withdrawn, err
 }
 
-// latest is the notice's latest change on the log, with the content it
-// carries; found is false when the log holds none.
-func latest(ctx context.Context, q *gen.Queries, merchantID, customer uuid.UUID, ref notice.Ref) (notice.Change, models.NotificationData, bool, error) {
+// OpenState reports whether ref is currently open and, when open, returns its
+// latest content along with the occurred_at timestamp of the opening fact that
+// began the current open cycle (ignoring any earlier resolved cycle).
+func OpenState(ctx context.Context, q *gen.Queries, customer uuid.UUID, ref notice.Ref) (open bool, data models.NotificationData, openedAt time.Time, err error) {
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return false, models.NotificationData{}, time.Time{}, err
+	}
+	rows, err := listChanges(ctx, q, mid.UUID(), customer, ref)
+	if err != nil {
+		return false, models.NotificationData{}, time.Time{}, err
+	}
+	for _, row := range rows {
+		var parsed models.NotificationData
+		if err := json.Unmarshal(row.Data, &parsed); err != nil {
+			return false, models.NotificationData{}, time.Time{}, fmt.Errorf("notice history %s: %w", row.ID, err)
+		}
+		c, ok := notice.Of(row.EventType, parsed, row.ID)
+		if !ok || c.Key != ref.Key() {
+			continue
+		}
+		if !open {
+			if c.Withdrawn {
+				return false, models.NotificationData{}, time.Time{}, nil
+			}
+			open = true
+			data = parsed
+			openedAt = row.OccurredAt
+			if row.EventType == ref.Kind {
+				return true, data, openedAt, nil
+			}
+			continue
+		}
+		if c.Withdrawn {
+			break
+		}
+		openedAt = row.OccurredAt
+		if row.EventType == ref.Kind {
+			break
+		}
+	}
+	return open, data, openedAt, nil
+}
+
+func listChanges(ctx context.Context, q *gen.Queries, merchantID, customer uuid.UUID, ref notice.Ref) ([]gen.ListNoticeChangesRow, error) {
 	var subject string
 	switch {
 	case ref.Subscription != uuid.Nil:
@@ -139,7 +181,13 @@ func latest(ctx context.Context, q *gen.Queries, merchantID, customer uuid.UUID,
 	case ref.Product != uuid.Nil:
 		subject = billing.ProductID(ref.Product).String()
 	}
-	rows, err := q.ListNoticeChanges(ctx, gen.ListNoticeChangesParams{MerchantID: merchantID, CustomerID: customer, Kind: ref.Kind, Subject: subject})
+	return q.ListNoticeChanges(ctx, gen.ListNoticeChangesParams{MerchantID: merchantID, CustomerID: customer, Kind: ref.Kind, Subject: subject})
+}
+
+// latest is the notice's latest change on the log, with the content it
+// carries; found is false when the log holds none.
+func latest(ctx context.Context, q *gen.Queries, merchantID, customer uuid.UUID, ref notice.Ref) (notice.Change, models.NotificationData, bool, error) {
+	rows, err := listChanges(ctx, q, merchantID, customer, ref)
 	if err != nil {
 		return notice.Change{}, models.NotificationData{}, false, err
 	}
@@ -161,7 +209,7 @@ func refOf(data models.NotificationData, kind string) (notice.Ref, bool) {
 		return notice.Subscription(data.SubscriptionID.UUID(), kind), true
 	case !data.InvoiceID.IsZero():
 		return notice.Invoice(data.InvoiceID.UUID(), kind), true
-	case kind == notice.AccessRenewalRequired && !data.ProductID.IsZero():
+	case (kind == notice.AccessRenewalRequired || kind == notice.AccessRenewalReminder) && !data.ProductID.IsZero():
 		return notice.Product(data.ProductID.UUID(), kind), true
 	}
 	return notice.Ref{}, false

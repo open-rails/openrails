@@ -72,4 +72,12 @@ func TestRenewalGraceHelpers(t *testing.T) {
 		require.True(t, ok)
 		require.Equal(t, idLong, id)
 	})
+
+	t.Run("staff grants are never counted as shortened", func(t *testing.T) {
+		staff := "staff"
+		live := []gen.BillingProductAccess{
+			{ID: idIndef, StartsAt: past, EndsAt: nil, GrantReason: &staff},
+		}
+		require.Equal(t, 0, countGrantsExtendingPast(live, grace))
+	})
 }

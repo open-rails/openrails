@@ -18,6 +18,7 @@ func TestFactsMapToTheirNotices(t *testing.T) {
 	onProduct := models.NotificationData{ProductID: billing.ProductID(prod)}
 	subKey := "subscription:" + sub.String() + ":"
 	renewalKey := AccessRenewalKey(prod)
+	reminderKey := AccessRenewalReminderKey(prod)
 	for _, c := range []struct {
 		name, eventType string
 		data            models.NotificationData
@@ -37,6 +38,10 @@ func TestFactsMapToTheirNotices(t *testing.T) {
 		{"access renewal update", Updated, models.NotificationData{ProductID: billing.ProductID(prod), NoticeKind: AccessRenewalRequired}, Change{Key: renewalKey, Kind: AccessRenewalRequired}, true},
 		{"access renewal resolution", Resolved, Product(prod, AccessRenewalRequired).Data(), Change{Key: renewalKey, Kind: AccessRenewalRequired, Withdrawn: true}, true},
 		{"access renewal without product", AccessRenewalRequired, models.NotificationData{}, Change{Key: "event:" + fact.String(), Kind: AccessRenewalRequired}, true},
+		{"access renewal reminder", AccessRenewalReminder, onProduct, Change{Key: reminderKey, Kind: AccessRenewalReminder}, true},
+		{"access renewal reminder update", Updated, models.NotificationData{ProductID: billing.ProductID(prod), NoticeKind: AccessRenewalReminder}, Change{Key: reminderKey, Kind: AccessRenewalReminder}, true},
+		{"access renewal reminder resolution", Resolved, Product(prod, AccessRenewalReminder).Data(), Change{Key: reminderKey, Kind: AccessRenewalReminder, Withdrawn: true}, true},
+		{"access renewal reminder without product", AccessRenewalReminder, models.NotificationData{}, Change{Key: "event:" + fact.String(), Kind: AccessRenewalReminder}, true},
 		{"downgrade", "subscription_renewed", models.NotificationData{SubscriptionID: onSub.SubscriptionID, DowngradeApplied: true}, Change{Key: "event:" + fact.String(), Kind: "subscription_renewed"}, true},
 		{"renewal", "subscription_renewed", onSub, Change{}, false},
 		{"receipt", "subscription_started", onSub, Change{}, false},
@@ -58,5 +63,8 @@ func TestFactsMapToTheirNotices(t *testing.T) {
 	}
 	if c, _ := Of(AccessRenewalRequired, onProduct, "ntf_"+fact.String()); !c.Ongoing() {
 		t.Errorf("access renewal required is ongoing: %+v", c)
+	}
+	if c, _ := Of(AccessRenewalReminder, onProduct, "ntf_"+fact.String()); !c.Ongoing() {
+		t.Errorf("access renewal reminder is ongoing: %+v", c)
 	}
 }

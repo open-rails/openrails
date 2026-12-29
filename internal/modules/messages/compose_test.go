@@ -155,6 +155,7 @@ func TestNotices(t *testing.T) {
 	discountedRenewal := alpha(models.NotificationAccessRenewalRequired, models.NotificationData{
 		ProductName: "Pro", EndedAt: &from, Currency: "USD",
 		Amount: amount(14_950_000), OldAmount: amount(24_950_000),
+		DiscountDuration: billing.DiscountDurationForever, DiscountExpiresAt: &from,
 		BillingIntervalMonths: &months1, RecoveryAction: billing.NotificationRecoveryResubscribe,
 	})
 	requireText(t, discountedRenewal, "Action required: renew your Pro access",
@@ -165,6 +166,30 @@ func TestNotices(t *testing.T) {
 		"Your rate: 14.95 USD",
 		"Regular price: 24.95 USD",
 		"Billing interval: Monthly",
+		"Renew membership: https://alpha.example/plans")
+	earlierOffer := time.Date(2026, 12, 28, 0, 0, 0, 0, time.UTC)
+	onceDiscountRenewal := alpha(models.NotificationAccessRenewalRequired, models.NotificationData{
+		ProductName: "Pro", EndedAt: &from, Currency: "USD",
+		Amount: amount(14_950_000), OldAmount: amount(24_950_000),
+		DiscountDuration: billing.DiscountDurationOnce, DiscountExpiresAt: &earlierOffer,
+		BillingIntervalMonths: &months1, RecoveryAction: billing.NotificationRecoveryResubscribe,
+	})
+	requireText(t, onceDiscountRenewal, "Action required: renew your Pro access",
+		"Your Pro access ends on January 1, 2027.",
+		"Your discounted rate of 14.95 USD per month (regularly 24.95 USD) applies automatically at checkout when you subscribe before December 28, 2026.",
+		"Offer expires: December 28, 2026")
+	if strings.Contains(text(onceDiscountRenewal), "grandfathered") {
+		t.Errorf("non-forever discount must not claim grandfathered rate:\n%s", text(onceDiscountRenewal))
+	}
+	reminderRenewal := alpha(models.NotificationAccessRenewalReminder, models.NotificationData{
+		ProductName: "Pro", EndedAt: &from, Currency: "USD",
+		Amount: amount(14_950_000), OldAmount: amount(24_950_000),
+		DiscountDuration: billing.DiscountDurationForever, DiscountExpiresAt: &from,
+		BillingIntervalMonths: &months1, RecoveryAction: billing.NotificationRecoveryResubscribe,
+	})
+	requireText(t, reminderRenewal, "Final reminder: your Pro access ends on January 1, 2027",
+		"This is a final reminder that your Pro access ends on January 1, 2027.",
+		"Your grandfathered rate of 14.95 USD per month (regularly 24.95 USD) applies automatically at checkout when you subscribe before January 1, 2027.",
 		"Renew membership: https://alpha.example/plans")
 	standardRenewal := alpha(models.NotificationAccessRenewalRequired, models.NotificationData{
 		ProductName: "Pro", EndedAt: &from, Currency: "USD",
@@ -258,9 +283,12 @@ func sample(kind string) fact {
 	case models.NotificationDuplicateBillingResolved:
 		d.SubscriptionID, d.Amount, d.ProductName = sub, amount(19_980_000), "Pro plan"
 		d.ResolutionID = billing.DuplicateResolutionID(uuid.MustParse("019a0000-0000-7000-8000-000000000005"))
-	case models.NotificationAccessRenewalRequired:
+	case models.NotificationAccessRenewalRequired, models.NotificationAccessRenewalReminder:
 		months := 1
 		d.ProductID = billing.ProductID(uuid.MustParse("019a0000-0000-7000-8000-000000000006"))
+		d.DiscountID = billing.DiscountID(uuid.MustParse("019a0000-0000-7000-8000-000000000007"))
+		d.DiscountDuration = billing.DiscountDurationForever
+		d.DiscountExpiresAt = &later
 		d.ProductName, d.EndedAt = "Pro plan", &later
 		d.Amount, d.OldAmount, d.BillingIntervalMonths = amount(14_950_000), amount(24_950_000), &months
 		d.RecoveryAction = billing.NotificationRecoveryResubscribe

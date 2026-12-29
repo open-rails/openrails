@@ -85,9 +85,13 @@ func TestValidateRenewalDiscountAndNoticeData(t *testing.T) {
 		require.NotNil(t, discounted)
 		require.Equal(t, int64(14_950_000), *discounted)
 
-		data := buildAccessRenewalNoticeData(prod, "Pro", grace, &price, discounted)
+		data := buildAccessRenewalNoticeData(prod, "Pro", grace, &price, discounted, &d, &grace)
 		require.Equal(t, billing.ProductID(prod.ID), data.ProductID)
 		require.Equal(t, "Pro", data.ProductName)
+		require.Equal(t, billing.DiscountID(d.ID), data.DiscountID)
+		require.Equal(t, billing.DiscountDurationForever, data.DiscountDuration)
+		require.NotNil(t, data.DiscountExpiresAt)
+		require.True(t, data.DiscountExpiresAt.Equal(grace))
 		require.NotNil(t, data.Amount)
 		require.Equal(t, int64(14_950_000), *data.Amount)
 		require.NotNil(t, data.OldAmount)
@@ -112,7 +116,7 @@ func TestValidateRenewalDiscountAndNoticeData(t *testing.T) {
 		require.Equal(t, billing.CodeDiscountExpired, ae.Code)
 	})
 
-	t.Run("scoped mismatch and 100 percent forever discount are refused", func(t *testing.T) {
+	t.Run("scoped mismatch and 100 percent forever discount are refused even without resolved price", func(t *testing.T) {
 		off := int64(5_000_000)
 		wrongScope := gen.BillingDiscount{
 			ID: uuid.New(), Status: string(billing.DiscountStatusActive),
@@ -139,6 +143,22 @@ func TestValidateRenewalDiscountAndNoticeData(t *testing.T) {
 		_, err = validateRenewalDiscount(freeForever, prod, &price, activeIDs, now, "items[0].discount_id")
 		require.True(t, errors.As(err, &ae))
 		require.Equal(t, billing.CodeDiscountNotApplicable, ae.Code)
+
+		// 100% forever percent discount is also rejected when resolvedPrice is nil.
+		_, err = validateRenewalDiscount(freeForever, prod, nil, activeIDs, now, "items[0].discount_id")
+		require.True(t, errors.As(err, &ae))
+		require.Equal(t, billing.CodeDiscountNotApplicable, ae.Code)
+	})
+
+	t.Run("retagRenewalItemError preserves Idempotency-Key and maps discount param", func(t *testing.T) {
+		reused := apperr.New(422, billing.CodeIdempotencyKeyReused, "reused").WithParam("Idempotency-Key")
+		var ae *apperr.Error
+		require.True(t, errors.As(retagRenewalItemError(reused, 2, "customer_id"), &ae))
+		require.Equal(t, "Idempotency-Key", ae.Param)
+
+		notFound := apperr.New(404, billing.CodeResourceNotFound, "not found").WithParam("discount")
+		require.True(t, errors.As(retagRenewalItemError(notFound, 1, "discount_id"), &ae))
+		require.Equal(t, "items[1].discount_id", ae.Param)
 	})
 
 	t.Run("deterministic source_id fits column bound and fact ID is stable", func(t *testing.T) {

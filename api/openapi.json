@@ -11157,7 +11157,7 @@
           "admin"
         ],
         "operationId": "RequestAccessRenewal",
-        "description": "RequestAccessRenewal transitions 1 to billing.MaxBatchItems unique customers onto a finite grace window for params.ProductID ending at each item's GraceEndsAt (defaulting to params.GraceEndsAt), bounding any indefinite or longer-running free grants down to that deadline, optionally attaching an active discount for a grandfathered rate, and queuing an ongoing access_renewal_required notice (withdrawn automatically when the customer subscribes). Customers who already hold live or unexpired paid ownership of params.ProductID or its tier group are returned as skipped_paid with zero writes and zero notices. Set params.DryRun to preview exact per-item outcomes without mutating state. idempotencyKey is required when params.DryRun is false.",
+        "description": "RequestAccessRenewal transitions 1 to billing.MaxBatchItems unique customers atomically onto a finite grace window for params.ProductID ending at each item's GraceEndsAt (defaulting to params.GraceEndsAt), bounding any indefinite or longer-running non-staff free grants down to that deadline, optionally attaching an active discount, and queuing an ongoing access_renewal_required notice (followed by an automatic 48-hour access_renewal_reminder; both are withdrawn automatically when the customer subscribes, purchases, or loses access). Customers who already hold live or unexpired paid ownership of params.ProductID or its tier group are returned as skipped_paid, and customers holding a live staff grant covering params.ProductID or its tier group are returned as skipped_staff, with zero writes and zero notices. Set params.DryRun to preview exact per-item outcomes without mutating state. idempotencyKey is required when params.DryRun is false.",
         "parameters": [
           {
             "name": "OpenRails-Expected-Merchant",
@@ -11217,6 +11217,7 @@
           "discount_expired",
           "discount_invalid",
           "discount_not_applicable",
+          "idempotency_key_in_use",
           "idempotency_key_required",
           "idempotency_key_reused",
           "invalid_param",
@@ -30715,6 +30716,9 @@
           "ends_at": {
             "type": "string",
             "format": "date-time"
+          },
+          "note": {
+            "type": "string"
           }
         }
       },
@@ -42802,7 +42806,8 @@
             "type": "string",
             "enum": [
               "scheduled",
-              "skipped_paid"
+              "skipped_paid",
+              "skipped_staff"
             ]
           },
           "grace_ends_at": {

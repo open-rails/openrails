@@ -223,6 +223,10 @@ const (
 	// or unexpired paid subscription or live purchase on the product or its
 	// tier group and was left untouched with no notice.
 	AccessRenewalOutcomeSkippedPaid AccessRenewalOutcome = "skipped_paid"
+	// AccessRenewalOutcomeSkippedStaff means the customer holds a live staff
+	// grant (grant_reason = 'staff') covering the product or its tier group
+	// and was left untouched with no notice.
+	AccessRenewalOutcomeSkippedStaff AccessRenewalOutcome = "skipped_staff"
 )
 
 // RequestAccessRenewalParams transitions 1 to MaxBatchItems unique customers
