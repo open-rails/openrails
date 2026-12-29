@@ -35,6 +35,7 @@ var defaults = map[models.NotificationEventType]bool{
 	models.NotificationInvoiceCollectionStopped:      true,
 	models.NotificationSubscriptionRepriceScheduled:  true,
 	models.NotificationDuplicateBillingResolved:      true,
+	models.NotificationAccessRenewalRequired:         true,
 
 	models.NotificationSubscriptionRenewed:             false,
 	models.NotificationSubscriptionRenewalUpcoming:     false,

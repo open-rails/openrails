@@ -139,7 +139,9 @@ SELECT id, event_type, data FROM billing.eventlog_events
 WHERE merchant_id = $1::uuid AND subject_id = $2::uuid::text
   AND source = 'notification' AND subject_type = 'customer' AND erased_at IS NULL
   AND (event_type = $3::text OR (event_type IN ('notice_updated', 'notice_resolved') AND data->>'notice_kind' = $3::text))
-  AND (data->>'subscription_id' = $4::text OR data->>'invoice_id' = $4::text)
+  AND (data->>'subscription_id' = $4::text
+       OR data->>'invoice_id' = $4::text
+       OR data->>'product_id' = $4::text)
 ORDER BY position DESC
 LIMIT 20
 `
@@ -158,8 +160,8 @@ type ListNoticeChangesRow struct {
 }
 
 // A customer's facts that may change one notice, newest first: facts of its
-// kind and its updates and resolutions, naming its subscription or invoice
-// (by public id). The caller maps each to the notice it changes.
+// kind and its updates and resolutions, naming its subscription, invoice,
+// or product (by public id). The caller maps each to the notice it changes.
 func (q *Queries) ListNoticeChanges(ctx context.Context, arg ListNoticeChangesParams) ([]ListNoticeChangesRow, error) {
 	rows, err := q.db.Query(ctx, listNoticeChanges,
 		arg.MerchantID,

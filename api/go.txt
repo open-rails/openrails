@@ -118,6 +118,7 @@ pkg openrails, method (Entitlements) CreateGrant(context.Context, billing.Create
 pkg openrails, method (Entitlements) Grant(context.Context, []billing.CreateEntitlementGrantParams, ...CallOption) ([]billing.EntitlementGrant, error)
 pkg openrails, method (Entitlements) List(context.Context, billing.EntitlementListParams) iter.Seq2[billing.CustomerEntitlement, error]
 pkg openrails, method (Entitlements) ListGrants(context.Context, billing.EntitlementGrantListParams) iter.Seq2[billing.EntitlementGrant, error]
+pkg openrails, method (Entitlements) RequestRenewal(context.Context, billing.RequestAccessRenewalParams, ...CallOption) (*billing.RequestAccessRenewalResult, error)
 pkg openrails, method (Entitlements) Revoke(context.Context, billing.EntitlementGrantID, billing.RevokeEntitlementGrantParams) (*billing.DeleteResult, error)
 pkg openrails, method (Invoices) Create(context.Context, billing.CreateInvoiceParams, ...CallOption) (*billing.Invoice, error)
 pkg openrails, method (Invoices) Delete(context.Context, billing.InvoiceID) (*billing.DeleteResult, error)
@@ -237,6 +238,8 @@ pkg openrails/adapters/gin, func RedactLog(gin.LogFormatter) gin.LogFormatter
 pkg openrails/adapters/http, func Mount(any, *embedded.Engine, embedded.Routes) error
 pkg openrails/billing, const AccessNone AccessLevel = "none"
 pkg openrails/billing, const AccessRead AccessLevel = "read"
+pkg openrails/billing, const AccessRenewalOutcomeScheduled AccessRenewalOutcome = "scheduled"
+pkg openrails/billing, const AccessRenewalOutcomeSkippedPaid AccessRenewalOutcome = "skipped_paid"
 pkg openrails/billing, const AccessUpdate AccessLevel = "update"
 pkg openrails/billing, const AccountingAccrual AccountingBasis = "accrual"
 pkg openrails/billing, const AccountingCash AccountingBasis = "cash"
@@ -1622,6 +1625,7 @@ pkg openrails/billing, method (UsageSessionID) MarshalText() ([]byte, error)
 pkg openrails/billing, method (UsageSessionID) String() string
 pkg openrails/billing, method (UsageSessionID) UUID() uuid.UUID
 pkg openrails/billing, type AccessLevel string
+pkg openrails/billing, type AccessRenewalOutcome string
 pkg openrails/billing, type AccessTenure struct
 pkg openrails/billing, type AccessTenure struct, AsOf time.Time `json:"as_of"`
 pkg openrails/billing, type AccessTenure struct, Seconds map[string]int64 `json:"seconds"`
@@ -5113,6 +5117,32 @@ pkg openrails/billing, type ReportPortalFailureParams struct, PSPID *PSPID `json
 pkg openrails/billing, type ReportPortalFailureParams struct, PayableID *string `json:"payable_id,omitempty"`
 pkg openrails/billing, type ReportPortalFailureParams struct, Reason PortalFailureReason `json:"reason"`
 pkg openrails/billing, type ReportPortalFailureParams struct, Surface PortalFailureSurface `json:"surface"`
+pkg openrails/billing, type RequestAccessRenewalItem struct
+pkg openrails/billing, type RequestAccessRenewalItem struct, CustomerID CustomerID `json:"customer_id"`
+pkg openrails/billing, type RequestAccessRenewalItem struct, DiscountExpiresAt *time.Time `json:"discount_expires_at,omitempty"`
+pkg openrails/billing, type RequestAccessRenewalItem struct, DiscountID DiscountID `json:"discount_id,omitzero"`
+pkg openrails/billing, type RequestAccessRenewalItem struct, GraceEndsAt *time.Time `json:"grace_ends_at,omitempty"`
+pkg openrails/billing, type RequestAccessRenewalItem struct, PriceID PriceID `json:"price_id,omitzero"`
+pkg openrails/billing, type RequestAccessRenewalItemResult struct
+pkg openrails/billing, type RequestAccessRenewalItemResult struct, CustomerDiscountID *CustomerDiscountID `json:"customer_discount_id"`
+pkg openrails/billing, type RequestAccessRenewalItemResult struct, CustomerID CustomerID `json:"customer_id"`
+pkg openrails/billing, type RequestAccessRenewalItemResult struct, DiscountAttached bool `json:"discount_attached"`
+pkg openrails/billing, type RequestAccessRenewalItemResult struct, GraceEndsAt *time.Time `json:"grace_ends_at,omitempty"`
+pkg openrails/billing, type RequestAccessRenewalItemResult struct, GrantID *EntitlementGrantID `json:"grant_id"`
+pkg openrails/billing, type RequestAccessRenewalItemResult struct, NoticeQueued bool `json:"notice_queued"`
+pkg openrails/billing, type RequestAccessRenewalItemResult struct, Outcome AccessRenewalOutcome `json:"outcome"`
+pkg openrails/billing, type RequestAccessRenewalItemResult struct, ShortenedGrants int `json:"shortened_grants"`
+pkg openrails/billing, type RequestAccessRenewalParams struct
+pkg openrails/billing, type RequestAccessRenewalParams struct, DryRun bool `json:"dry_run,omitempty"`
+pkg openrails/billing, type RequestAccessRenewalParams struct, GraceEndsAt time.Time `json:"grace_ends_at"`
+pkg openrails/billing, type RequestAccessRenewalParams struct, Items []RequestAccessRenewalItem `json:"items"`
+pkg openrails/billing, type RequestAccessRenewalParams struct, Note *string `json:"note,omitempty"`
+pkg openrails/billing, type RequestAccessRenewalParams struct, Notify *bool `json:"notify,omitempty"`
+pkg openrails/billing, type RequestAccessRenewalParams struct, ProductID ProductID `json:"product_id"`
+pkg openrails/billing, type RequestAccessRenewalResult struct
+pkg openrails/billing, type RequestAccessRenewalResult struct, DryRun bool `json:"dry_run"`
+pkg openrails/billing, type RequestAccessRenewalResult struct, GraceEndsAt time.Time `json:"grace_ends_at"`
+pkg openrails/billing, type RequestAccessRenewalResult struct, Items []RequestAccessRenewalItemResult `json:"items"`
 pkg openrails/billing, type Reservation struct
 pkg openrails/billing, type Reservation struct, Allowances []CustomerAllowance `json:"allowances"`
 pkg openrails/billing, type Reservation struct, CustomerID CustomerID `json:"customer_id"`

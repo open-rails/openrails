@@ -95,106 +95,177 @@ func (s *Service) attachByDiscountID(ctx context.Context, customerID billing.Cus
 		if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: mid.UUID(), ID: customerID.UUID()}); err != nil {
 			return err
 		}
-		var pinnedSession *gen.BillingCheckoutSession
-		if preExisting, err := q.GetActiveCustomerDiscountByDiscount(ctx, gen.GetActiveCustomerDiscountByDiscountParams{
-			MerchantID: mid.UUID(),
-			CustomerID: customerID.UUID(),
-			DiscountID: discountID.UUID(),
-		}); err == nil && preExisting.CheckoutSessionID != nil {
-			cs, cerr := q.LockCheckoutSession(ctx, gen.LockCheckoutSessionParams{
-				MerchantID: mid.UUID(),
-				ID:         *preExisting.CheckoutSessionID,
-			})
-			if cerr != nil && !db.IsNotFound(cerr) {
-				return cerr
-			}
-			if cerr == nil {
-				pinnedSession = &cs
-			}
-		} else if err != nil && !db.IsNotFound(err) {
-			return err
-		}
-		d, err := lockDiscountForRead(ctx, q, mid.UUID(), discountID.UUID())
-		if db.IsNotFound(err) {
-			return ErrNotFound
-		}
-		if err != nil {
-			return err
-		}
-		discountRow = d
-		if d.Status != string(billing.DiscountStatusActive) {
-			return apperr.New(http.StatusBadRequest, billing.CodeDiscountInvalid, "Cannot attach an archived discount.").WithParam("discount_id")
-		}
-		if d.RedeemBy != nil && !d.RedeemBy.After(now) {
-			return apperr.New(http.StatusBadRequest, billing.CodeDiscountExpired, "Discount has expired.").WithParam("discount_id")
-		}
-		if err := q.ExpireLapsedCustomerDiscountsForDiscount(ctx, gen.ExpireLapsedCustomerDiscountsForDiscountParams{
-			MerchantID: mid.UUID(),
-			CustomerID: customerID.UUID(),
-			DiscountID: d.ID,
-			Now:        now,
-		}); err != nil {
-			return err
-		}
-		if existing, err := q.GetActiveCustomerDiscountByDiscount(ctx, gen.GetActiveCustomerDiscountByDiscountParams{
-			MerchantID: mid.UUID(),
-			CustomerID: customerID.UUID(),
-			DiscountID: d.ID,
-		}); err == nil {
-			if effectiveCustomerDiscountStatus(existing, d.RedeemBy, now) == billing.CustomerDiscountStatusExpired {
-				if existing.CheckoutSessionID != nil && pinnedSession != nil && pinnedSession.ID == *existing.CheckoutSessionID && checkoutSessionBlocksMutation(*pinnedSession, now) {
-					return apperr.New(http.StatusConflict, billing.CodeResourceConflict, "An expired customer discount is reserved on an active checkout session.").WithParam("checkout_session_id")
-				}
-				if _, err := q.ExpireCustomerDiscountByID(ctx, gen.ExpireCustomerDiscountByIDParams{
-					MerchantID: mid.UUID(),
-					CustomerID: customerID.UUID(),
-					ID:         existing.ID,
-					Now:        now,
-				}); err != nil {
-					return err
-				}
-			} else {
-				row = existing
-				created = false
-				return nil
-			}
-		} else if !db.IsNotFound(err) {
-			return err
-		}
-		if err := checkAttachEligibility(ctx, q, mid.UUID(), customerID.UUID(), d, nil); err != nil {
-			return err
-		}
-		expiresAt = clampExpiresAt(expiresAt, d.RedeemBy)
-		inserted, err := q.CreateCustomerDiscount(ctx, gen.CreateCustomerDiscountParams{
-			MerchantID: mid.UUID(),
-			ID:         uuidutil.NewV7(),
-			CustomerID: customerID.UUID(),
-			DiscountID: d.ID,
-			Source:     string(billing.CustomerDiscountSourceStaff),
-			ExpiresAt:  expiresAt,
-			Now:        now,
-		})
-		if err != nil {
-			return err
-		}
-		if hasDraft {
-			if err := q.ClearCheckoutDraftShippingCache(ctx, gen.ClearCheckoutDraftShippingCacheParams{
-				MerchantID: mid.UUID(),
-				CustomerID: customerID.UUID(),
-				Now:        now,
-			}); err != nil {
-				return err
-			}
-		}
-		row = inserted
-		created = true
-		return nil
+		var err error
+		row, discountRow, created, err = AttachByDiscountIDTx(ctx, q, mid.UUID(), customerID.UUID(), discountID.UUID(), expiresAt, hasDraft, false, now)
+		return err
 	})
 	if err != nil {
 		return nil, false, err
 	}
 	view, err := s.projectCustomerDiscount(ctx, s.db.Gen(ctx), mid.UUID(), row, discountRow, now)
 	return view, created, err
+}
+
+// AttachByDiscountIDTx attaches discountID onto customerID inside the caller's
+// transaction. The caller must already hold LockCheckoutDraft (if hasDraft)
+// followed by LockCustomerForSpend for customerID so the strict lock hierarchy
+// (draft -> customer -> pinned open checkout_session -> discount) is preserved.
+// When extendExistingExpiry is true and an active non-expired attachment
+// already exists and is not pinned to a checkout session, its expires_at is
+// extended if the requested clamped expiry is later (or nil); otherwise an
+// existing active attachment is preserved unchanged.
+func AttachByDiscountIDTx(ctx context.Context, q *gen.Queries, merchantID, customerID, discountID uuid.UUID, rawExpiresAt *time.Time, hasDraft, extendExistingExpiry bool, now time.Time) (gen.BillingCustomerDiscount, gen.BillingDiscount, bool, error) {
+	var (
+		zeroRow      gen.BillingCustomerDiscount
+		zeroDiscount gen.BillingDiscount
+	)
+	var pinnedSession *gen.BillingCheckoutSession
+	if preExisting, err := q.GetActiveCustomerDiscountByDiscount(ctx, gen.GetActiveCustomerDiscountByDiscountParams{
+		MerchantID: merchantID,
+		CustomerID: customerID,
+		DiscountID: discountID,
+	}); err == nil && preExisting.CheckoutSessionID != nil {
+		cs, cerr := q.LockCheckoutSession(ctx, gen.LockCheckoutSessionParams{
+			MerchantID: merchantID,
+			ID:         *preExisting.CheckoutSessionID,
+		})
+		if cerr != nil && !db.IsNotFound(cerr) {
+			return zeroRow, zeroDiscount, false, cerr
+		}
+		if cerr == nil {
+			pinnedSession = &cs
+		}
+	} else if err != nil && !db.IsNotFound(err) {
+		return zeroRow, zeroDiscount, false, err
+	}
+	d, err := lockDiscountForRead(ctx, q, merchantID, discountID)
+	if db.IsNotFound(err) {
+		return zeroRow, zeroDiscount, false, ErrNotFound
+	}
+	if err != nil {
+		return zeroRow, zeroDiscount, false, err
+	}
+	if d.Status != string(billing.DiscountStatusActive) {
+		return zeroRow, zeroDiscount, false, apperr.New(http.StatusBadRequest, billing.CodeDiscountInvalid, "Cannot attach an archived discount.").WithParam("discount_id")
+	}
+	if d.RedeemBy != nil && !d.RedeemBy.After(now) {
+		return zeroRow, zeroDiscount, false, apperr.New(http.StatusBadRequest, billing.CodeDiscountExpired, "Discount has expired.").WithParam("discount_id")
+	}
+	if err := q.ExpireLapsedCustomerDiscountsForDiscount(ctx, gen.ExpireLapsedCustomerDiscountsForDiscountParams{
+		MerchantID: merchantID,
+		CustomerID: customerID,
+		DiscountID: d.ID,
+		Now:        now,
+	}); err != nil {
+		return zeroRow, zeroDiscount, false, err
+	}
+	clampedExpiry := clampExpiresAt(rawExpiresAt, d.RedeemBy)
+	if existing, err := q.GetActiveCustomerDiscountByDiscount(ctx, gen.GetActiveCustomerDiscountByDiscountParams{
+		MerchantID: merchantID,
+		CustomerID: customerID,
+		DiscountID: d.ID,
+	}); err == nil {
+		if effectiveCustomerDiscountStatus(existing, d.RedeemBy, now) == billing.CustomerDiscountStatusExpired {
+			if existing.CheckoutSessionID != nil && pinnedSession != nil && pinnedSession.ID == *existing.CheckoutSessionID && checkoutSessionBlocksMutation(*pinnedSession, now) {
+				return zeroRow, zeroDiscount, false, apperr.New(http.StatusConflict, billing.CodeResourceConflict, "An expired customer discount is reserved on an active checkout session.").WithParam("checkout_session_id")
+			}
+			if _, err := q.ExpireCustomerDiscountByID(ctx, gen.ExpireCustomerDiscountByIDParams{
+				MerchantID: merchantID,
+				CustomerID: customerID,
+				ID:         existing.ID,
+				Now:        now,
+			}); err != nil {
+				return zeroRow, zeroDiscount, false, err
+			}
+		} else {
+			if extendExistingExpiry && existing.CheckoutSessionID == nil && existing.ExpiresAt != nil &&
+				(clampedExpiry == nil || clampedExpiry.After(*existing.ExpiresAt)) {
+				updated, err := q.UpdateCustomerDiscountExpiry(ctx, gen.UpdateCustomerDiscountExpiryParams{
+					MerchantID: merchantID,
+					CustomerID: customerID,
+					ID:         existing.ID,
+					ExpiresAt:  clampedExpiry,
+					Now:        now,
+				})
+				if err != nil {
+					return zeroRow, zeroDiscount, false, err
+				}
+				return updated, d, false, nil
+			}
+			return existing, d, false, nil
+		}
+	} else if !db.IsNotFound(err) {
+		return zeroRow, zeroDiscount, false, err
+	}
+	if err := checkAttachEligibility(ctx, q, merchantID, customerID, d, nil); err != nil {
+		return zeroRow, zeroDiscount, false, err
+	}
+	inserted, err := q.CreateCustomerDiscount(ctx, gen.CreateCustomerDiscountParams{
+		MerchantID: merchantID,
+		ID:         uuidutil.NewV7(),
+		CustomerID: customerID,
+		DiscountID: d.ID,
+		Source:     string(billing.CustomerDiscountSourceStaff),
+		ExpiresAt:  clampedExpiry,
+		Now:        now,
+	})
+	if err != nil {
+		return zeroRow, zeroDiscount, false, err
+	}
+	if hasDraft {
+		if err := q.ClearCheckoutDraftShippingCache(ctx, gen.ClearCheckoutDraftShippingCacheParams{
+			MerchantID: merchantID,
+			CustomerID: customerID,
+			Now:        now,
+		}); err != nil {
+			return zeroRow, zeroDiscount, false, err
+		}
+	}
+	return inserted, d, true, nil
+}
+
+// PreviewAttachByDiscountID evaluates what AttachByDiscountIDTx would do for
+// customerID and discountID without mutating state: returns the existing active
+// attachment ID when already attached (wouldAttach=false), or (nil, true, nil)
+// when a new attachment would be created.
+func PreviewAttachByDiscountID(ctx context.Context, q *gen.Queries, merchantID, customerID, discountID uuid.UUID, now time.Time) (*uuid.UUID, bool, error) {
+	d, err := q.GetDiscount(ctx, gen.GetDiscountParams{MerchantID: merchantID, ID: discountID})
+	if db.IsNotFound(err) {
+		return nil, false, ErrNotFound
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	if d.Status != string(billing.DiscountStatusActive) {
+		return nil, false, apperr.New(http.StatusBadRequest, billing.CodeDiscountInvalid, "Cannot attach an archived discount.").WithParam("discount_id")
+	}
+	if d.RedeemBy != nil && !d.RedeemBy.After(now) {
+		return nil, false, apperr.New(http.StatusBadRequest, billing.CodeDiscountExpired, "Discount has expired.").WithParam("discount_id")
+	}
+	if existing, err := q.GetActiveCustomerDiscountByDiscount(ctx, gen.GetActiveCustomerDiscountByDiscountParams{
+		MerchantID: merchantID,
+		CustomerID: customerID,
+		DiscountID: d.ID,
+	}); err == nil {
+		if effectiveCustomerDiscountStatus(existing, d.RedeemBy, now) == billing.CustomerDiscountStatusExpired {
+			if existing.CheckoutSessionID != nil {
+				if cs, cerr := q.GetCheckoutSession(ctx, gen.GetCheckoutSessionParams{MerchantID: merchantID, ID: *existing.CheckoutSessionID}); cerr == nil && checkoutSessionBlocksMutation(cs, now) {
+					return nil, false, apperr.New(http.StatusConflict, billing.CodeResourceConflict, "An expired customer discount is reserved on an active checkout session.").WithParam("checkout_session_id")
+				} else if cerr != nil && !db.IsNotFound(cerr) {
+					return nil, false, cerr
+				}
+			}
+		} else {
+			id := existing.ID
+			return &id, false, nil
+		}
+	} else if !db.IsNotFound(err) {
+		return nil, false, err
+	}
+	if err := checkAttachEligibility(ctx, q, merchantID, customerID, d, nil); err != nil {
+		return nil, false, err
+	}
+	return nil, true, nil
 }
 
 func (s *Service) claimCustomerDiscount(ctx context.Context, customerID billing.CustomerID, trimmedCode string, overrideExpiresAt *time.Time) (*billing.CustomerDiscount, bool, error) {

@@ -12,10 +12,12 @@ import (
 // Each fact maps to its notice's exact key; an update and a resolution name
 // the notice their case's fact published.
 func TestFactsMapToTheirNotices(t *testing.T) {
-	sub, invoice, fact := uuid.New(), uuid.New(), uuid.New()
+	sub, invoice, prod, fact := uuid.New(), uuid.New(), uuid.New(), uuid.New()
 	onSub := models.NotificationData{SubscriptionID: billing.SubscriptionID(sub)}
 	onInvoice := models.NotificationData{InvoiceID: billing.InvoiceID(invoice)}
+	onProduct := models.NotificationData{ProductID: billing.ProductID(prod)}
 	subKey := "subscription:" + sub.String() + ":"
+	renewalKey := AccessRenewalKey(prod)
 	for _, c := range []struct {
 		name, eventType string
 		data            models.NotificationData
@@ -31,6 +33,10 @@ func TestFactsMapToTheirNotices(t *testing.T) {
 		{"resolution of nothing", Resolved, models.NotificationData{NoticeKind: PaymentFailed}, Change{Key: "", Kind: PaymentFailed, Withdrawn: true}, false},
 		{"access kept", AccessEnded, onSub, Change{}, false},
 		{"access ended", AccessEnded, models.NotificationData{SubscriptionID: onSub.SubscriptionID, AccessEnded: true}, Change{Key: subKey + AccessEnded, Kind: AccessEnded}, true},
+		{"access renewal", AccessRenewalRequired, onProduct, Change{Key: renewalKey, Kind: AccessRenewalRequired}, true},
+		{"access renewal update", Updated, models.NotificationData{ProductID: billing.ProductID(prod), NoticeKind: AccessRenewalRequired}, Change{Key: renewalKey, Kind: AccessRenewalRequired}, true},
+		{"access renewal resolution", Resolved, Product(prod, AccessRenewalRequired).Data(), Change{Key: renewalKey, Kind: AccessRenewalRequired, Withdrawn: true}, true},
+		{"access renewal without product", AccessRenewalRequired, models.NotificationData{}, Change{Key: "event:" + fact.String(), Kind: AccessRenewalRequired}, true},
 		{"downgrade", "subscription_renewed", models.NotificationData{SubscriptionID: onSub.SubscriptionID, DowngradeApplied: true}, Change{Key: "event:" + fact.String(), Kind: "subscription_renewed"}, true},
 		{"renewal", "subscription_renewed", onSub, Change{}, false},
 		{"receipt", "subscription_started", onSub, Change{}, false},
@@ -49,5 +55,8 @@ func TestFactsMapToTheirNotices(t *testing.T) {
 	}
 	if c, _ := Of(PaymentFailed, onSub, "ntf_"+fact.String()); !c.Ongoing() {
 		t.Errorf("a payment issue is ongoing: %+v", c)
+	}
+	if c, _ := Of(AccessRenewalRequired, onProduct, "ntf_"+fact.String()); !c.Ongoing() {
+		t.Errorf("access renewal required is ongoing: %+v", c)
 	}
 }

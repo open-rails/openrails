@@ -389,6 +389,36 @@ func compose(f fact) message.Message {
 			"Nothing else changes, and you don't need to do anything to keep your subscription.",
 			"If you'd rather not continue, you can cancel before then.")
 		m.act("Manage your subscription", billingURL)
+	case models.NotificationAccessRenewalRequired:
+		accessName := or(product, "membership")
+		endsAt := day(d.EndedAt)
+		interval := billingIntervalText(d.BillingIntervalMonths, d.BillingIntervalHours)
+		intervalUnit := billingIntervalUnit(d.BillingIntervalMonths, d.BillingIntervalHours)
+		m.title = "Action required: renew your " + accessName + " access"
+		if endsAt != "" {
+			m.say("Your " + accessName + " access ends on " + endsAt + ".")
+		} else {
+			m.say("Your " + accessName + " access requires renewal.")
+		}
+		if d.OldAmount != nil && d.Amount != nil && *d.OldAmount > *d.Amount && amount(d.Amount) != "" {
+			rate := amount(d.Amount) + with(" per ", intervalUnit)
+			if reg := amount(d.OldAmount); reg != "" {
+				rate += " (regularly " + reg + ")"
+			}
+			m.say("Your grandfathered rate of " + rate + " applies automatically at checkout" + with(" when you subscribe before ", endsAt) + ".")
+			m.field("product_name", "Plan", product)
+			m.field("ends_at", "Access ends", endsAt)
+			m.field("amount", "Your rate", amount(d.Amount))
+			m.field("old_amount", "Regular price", amount(d.OldAmount))
+			m.field("billing_interval", "Billing interval", interval)
+		} else {
+			m.say("Subscribe" + with(" before ", endsAt) + " to keep uninterrupted access.")
+			m.field("product_name", "Plan", product)
+			m.field("ends_at", "Access ends", endsAt)
+			m.field("amount", "Price", amount(d.Amount))
+			m.field("billing_interval", "Billing interval", interval)
+		}
+		m.act("Renew membership", resubscribe)
 	}
 	if m.link == nil || m.link.URL != p.SupportURL {
 		m.say(with("Questions? ", p.SupportURL))
@@ -450,6 +480,38 @@ func billingIntervalText(months, hours *int) string {
 			return fmt.Sprintf("Every %d days", *hours/24)
 		default:
 			return fmt.Sprintf("Every %d hours", *hours)
+		}
+	}
+	return ""
+}
+
+func billingIntervalUnit(months, hours *int) string {
+	if months != nil && *months > 0 {
+		switch {
+		case *months == 1:
+			return "month"
+		case *months == 12:
+			return "year"
+		case *months%12 == 0:
+			return fmt.Sprintf("%d years", *months/12)
+		default:
+			return fmt.Sprintf("%d months", *months)
+		}
+	}
+	if hours != nil && *hours > 0 {
+		switch {
+		case *hours == 24:
+			return "day"
+		case *hours == 7*24:
+			return "week"
+		case *hours == 365*24:
+			return "year"
+		case *hours%24 == 0:
+			return fmt.Sprintf("%d days", *hours/24)
+		case *hours == 1:
+			return "hour"
+		default:
+			return fmt.Sprintf("%d hours", *hours)
 		}
 	}
 	return ""

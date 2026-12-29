@@ -86,6 +86,11 @@ const (
 	// Duplicate billing resolved with prepaid credit on the kept subscription's
 	// customer (data.amount, currency, resolution_id, subscription_id, product_name).
 	NotificationDuplicateBillingResolved NotificationEventType = "duplicate_billing_resolved"
+
+	// Customer's free or transitional access to a product ends on ended_at;
+	// subscribing before then keeps access (and applies any attached
+	// grandfathered discount automatically at checkout).
+	NotificationAccessRenewalRequired NotificationEventType = "access_renewal_required"
 )
 
 // NotificationEvent is a customer billing fact written in the domain transaction.

@@ -11151,6 +11151,84 @@
         ]
       }
     },
+    "/v1/entitlement-grants/request-renewal": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "RequestAccessRenewal",
+        "description": "RequestAccessRenewal transitions 1 to billing.MaxBatchItems unique customers onto a finite grace window for params.ProductID ending at each item's GraceEndsAt (defaulting to params.GraceEndsAt), bounding any indefinite or longer-running free grants down to that deadline, optionally attaching an active discount for a grandfathered rate, and queuing an ongoing access_renewal_required notice (withdrawn automatically when the customer subscribes). Customers who already hold live or unexpired paid ownership of params.ProductID or its tier group are returned as skipped_paid with zero writes and zero notices. Set params.DryRun to preview exact per-item outcomes without mutating state. idempotencyKey is required when params.DryRun is false.",
+        "parameters": [
+          {
+            "name": "OpenRails-Expected-Merchant",
+            "in": "header",
+            "description": "Optional precondition: refuse a different credential-bound merchant before execution. Does not select or authorize a merchant.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RequestAccessRenewalParams"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestAccessRenewalResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-openrails-auth": "merchant",
+        "x-openrails-permission": {
+          "merchant": "merchant:customer:manage",
+          "root": "root:customer:manage"
+        },
+        "x-openrails-operation-limit": "grant",
+        "x-openrails-errors": [
+          "authentication_required",
+          "discount_exhausted",
+          "discount_expired",
+          "discount_invalid",
+          "discount_not_applicable",
+          "idempotency_key_required",
+          "idempotency_key_reused",
+          "invalid_param",
+          "resource_conflict",
+          "resource_not_found"
+        ],
+        "x-openrails-error-sets": [
+          "tier:merchant",
+          "request"
+        ]
+      }
+    },
     "/v1/entitlement-grants/{id}/revoke": {
       "post": {
         "tags": [
@@ -42691,6 +42769,135 @@
             ]
           }
         }
+      },
+      "RequestAccessRenewalItem": {
+        "type": "object",
+        "properties": {
+          "customer_id": {
+            "type": "string"
+          },
+          "grace_ends_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "discount_id": {
+            "type": "string"
+          },
+          "discount_expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "price_id": {
+            "type": "string"
+          }
+        }
+      },
+      "RequestAccessRenewalItemResult": {
+        "type": "object",
+        "properties": {
+          "customer_id": {
+            "type": "string"
+          },
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "scheduled",
+              "skipped_paid"
+            ]
+          },
+          "grace_ends_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "grant_id": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "shortened_grants": {
+            "type": "integer"
+          },
+          "customer_discount_id": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "discount_attached": {
+            "type": "boolean"
+          },
+          "notice_queued": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "customer_id",
+          "outcome",
+          "grant_id",
+          "shortened_grants",
+          "customer_discount_id",
+          "discount_attached",
+          "notice_queued"
+        ]
+      },
+      "RequestAccessRenewalParams": {
+        "type": "object",
+        "properties": {
+          "product_id": {
+            "type": "string"
+          },
+          "grace_ends_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "notify": {
+            "type": "boolean"
+          },
+          "dry_run": {
+            "type": "boolean"
+          },
+          "note": {
+            "type": "string"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RequestAccessRenewalItem"
+            }
+          }
+        }
+      },
+      "RequestAccessRenewalResult": {
+        "type": "object",
+        "properties": {
+          "dry_run": {
+            "type": "boolean"
+          },
+          "grace_ends_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RequestAccessRenewalItemResult"
+            }
+          }
+        },
+        "required": [
+          "dry_run",
+          "grace_ends_at",
+          "items"
+        ]
       },
       "Reservation": {
         "type": "object",

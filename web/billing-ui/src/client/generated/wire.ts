@@ -3644,6 +3644,40 @@ export type ReportPortalFailureParams = {
   reason?: "captcha_failed" | "csp_blocked" | "elements_mount_failed" | "elements_mount_timeout" | "elements_script_failed" | "iframe_load_timeout" | "page_boot_failed" | "tokenization_failed"
 }
 
+export type RequestAccessRenewalItem = {
+  customer_id?: string
+  grace_ends_at?: string
+  discount_id?: string
+  discount_expires_at?: string
+  price_id?: string
+}
+
+export type RequestAccessRenewalItemResult = {
+  customer_id: string
+  outcome: "scheduled" | "skipped_paid"
+  grace_ends_at?: string
+  grant_id: string | null
+  shortened_grants: number
+  customer_discount_id: string | null
+  discount_attached: boolean
+  notice_queued: boolean
+}
+
+export type RequestAccessRenewalParams = {
+  product_id?: string
+  grace_ends_at?: string
+  notify?: boolean
+  dry_run?: boolean
+  note?: string
+  items?: RequestAccessRenewalItem[]
+}
+
+export type RequestAccessRenewalResult = {
+  dry_run: boolean
+  grace_ends_at: string
+  items: RequestAccessRenewalItemResult[]
+}
+
 export type Reservation = {
   id: string
   customer_id: string

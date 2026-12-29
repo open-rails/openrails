@@ -259,6 +259,8 @@ let resolveMessages
 let useCollectJS
 let useCardEntry
 let localeBundles
+let isBillingNotification
+let billingNotificationAction
 
 const savedGlobals = {}
 
@@ -298,6 +300,8 @@ before(async () => {
   ;({ BillingNotification } = await ssr.ssrLoadModule(
     "/src/components/billing-notification.tsx"
   ))
+  ;({ isBillingNotification, billingNotificationAction } =
+    await ssr.ssrLoadModule("/src/lib/billing-notification.ts"))
   ;({ createBillingClient } = await ssr.ssrLoadModule("/src/client/client.ts"))
   ;({ useMessages } = await ssr.ssrLoadModule("/src/i18n/context.ts"))
   ;({ useUiSettings } = await ssr.ssrLoadModule("/src/scope-context.ts"))
@@ -866,6 +870,37 @@ describe("@openrails/billing-ui built-in language & lazy locale loading", () => 
       )
     } finally {
       await mountedFallback.unmount()
+    }
+  })
+
+  it("recognizes access_renewal_required notices and maps their action to resubscribe", async () => {
+    const item = {
+      kind: "openrails.access_renewal_required",
+      data: {
+        title: "Action required: renew your Pro access",
+        body: "Your Pro access ends on January 15, 2027.",
+        fields: [],
+      },
+    }
+    assert.equal(isBillingNotification(item), true)
+    assert.equal(billingNotificationAction(item), "resubscribe")
+
+    const mounted = await mount(
+      React.createElement(BillingNotification, {
+        item,
+        actions: { resubscribe: "/plans" },
+      })
+    )
+    try {
+      assert.ok(
+        mounted.container.textContent.includes(
+          "Action required: renew your Pro access"
+        )
+      )
+      const link = mounted.container.querySelector("a")
+      assert.equal(link?.getAttribute("href"), "/plans")
+    } finally {
+      await mounted.unmount()
     }
   })
 

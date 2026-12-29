@@ -111,7 +111,7 @@ func (a *Access) Grant(ctx context.Context, in GrantInput) (row gen.BillingProdu
 		return row, false, err
 	}
 	switch {
-	case in.Source == models.AccessSourceGrant:
+	case in.Source == models.AccessSourceGrant && in.GrantReason != models.GrantReasonMigration:
 		row, err = a.q.GetProductAccessByIdempotencyKey(ctx, gen.GetProductAccessByIdempotencyKeyParams{MerchantID: a.merchant, IdempotencyKey: in.SourceID})
 	case in.Source == models.AccessSourcePurchase && in.Payment != nil:
 		row, err = a.q.GetProductAccessByPurchase(ctx, gen.GetProductAccessByPurchaseParams{MerchantID: a.merchant, PaymentID: *in.Payment, ProductID: in.Product})

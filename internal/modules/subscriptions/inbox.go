@@ -52,11 +52,21 @@ func resolveRestored(ctx context.Context, d *db.DB, n *models.NotificationEvent)
 	if err != nil || sub.CustomerID != n.CustomerID || sub.Status != string(models.StatusActive) || sub.CancelAtPeriodEnd {
 		return err
 	}
+	var refs []notice.Ref
+	renewalNotice := notice.Product(sub.ProductID, notice.AccessRenewalRequired)
+	if open, err := notificationinbox.Open(ctx, q, n.CustomerID, renewalNotice); err != nil {
+		return err
+	} else if open {
+		refs = append(refs, renewalNotice)
+	}
 	if renewal {
 		lapsed, err := q.SubscriptionEndedNotificationExistsSince(ctx, gen.SubscriptionEndedNotificationExistsSinceParams{MerchantID: mid.UUID(), CustomerID: n.CustomerID,
 			ProductID: billing.ProductID(sub.ProductID).String(), Since: *n.Data.PeriodStartsAt})
-		if err != nil || !lapsed {
+		if err != nil {
 			return err
+		}
+		if !lapsed {
+			return notificationinbox.Resolve(ctx, q, n.CustomerID, n.CreatedAt, refs...)
 		}
 	}
 	policy, err := entitlements.LoadDunningAccessPolicy(ctx, d)
@@ -74,7 +84,6 @@ func resolveRestored(ctx context.Context, d *db.DB, n *models.NotificationEvent)
 	if err != nil {
 		return err
 	}
-	refs := make([]notice.Ref, 0, len(ids))
 	for _, id := range ids {
 		if id != subscriptionID || renewal {
 			refs = append(refs, notice.Subscription(id, noticeEnded))

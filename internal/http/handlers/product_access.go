@@ -66,6 +66,26 @@ func CreateProductAccessBatch(r *httprequest.Request) {
 	r.JSON(http.StatusCreated, billing.CreateEntitlementGrantBatchResult{Items: granted})
 }
 
+// RequestAccessRenewal transitions a batch of customers onto a finite grace
+// period for one product, optionally attaching a grandfathered discount and
+// queuing an access_renewal_required notice.
+func RequestAccessRenewal(r *httprequest.Request) {
+	var req billing.RequestAccessRenewalParams
+	if !r.BindJSON(&req) {
+		return
+	}
+	svc, ok := billingService(r)
+	if !ok {
+		return
+	}
+	result, err := svc.RequestAccessRenewal(r.Request.Context(), r.Header("Idempotency-Key"), req)
+	if err != nil {
+		writeRefusal(r, err, "failed to request access renewal")
+		return
+	}
+	r.SuccessJSON(result)
+}
+
 // RevokeProductAccess revokes a product-access window with the reason; a window
 // not yet started is removed. Revoking again changes nothing.
 func RevokeProductAccess(r *httprequest.Request) {

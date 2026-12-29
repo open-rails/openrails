@@ -34,13 +34,15 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::text
 
 -- name: ListNoticeChanges :many
 -- A customer's facts that may change one notice, newest first: facts of its
--- kind and its updates and resolutions, naming its subscription or invoice
--- (by public id). The caller maps each to the notice it changes.
+-- kind and its updates and resolutions, naming its subscription, invoice,
+-- or product (by public id). The caller maps each to the notice it changes.
 SELECT id, event_type, data FROM billing.eventlog_events
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND subject_id = sqlc.arg(customer_id)::uuid::text
   AND source = 'notification' AND subject_type = 'customer' AND erased_at IS NULL
   AND (event_type = sqlc.arg(kind)::text OR (event_type IN ('notice_updated', 'notice_resolved') AND data->>'notice_kind' = sqlc.arg(kind)::text))
-  AND (data->>'subscription_id' = sqlc.arg(subject)::text OR data->>'invoice_id' = sqlc.arg(subject)::text)
+  AND (data->>'subscription_id' = sqlc.arg(subject)::text
+       OR data->>'invoice_id' = sqlc.arg(subject)::text
+       OR data->>'product_id' = sqlc.arg(subject)::text)
 ORDER BY position DESC
 LIMIT 20;
 

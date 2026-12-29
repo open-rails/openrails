@@ -178,6 +178,10 @@ func TestOperationsSendTheirRoutes(t *testing.T) {
 			_, err := c.Entitlements().Grant(ctx, []billing.CreateEntitlementGrantParams{{CustomerID: customer}}, WithIdempotencyKey("comp-1"))
 			return err
 		}},
+		{"POST /v1/entitlement-grants/request-renewal", "/v1/entitlement-grants/request-renewal", "renew-1", billing.RequestAccessRenewalParams{ProductID: prod, GraceEndsAt: time.Date(2027, 1, 15, 0, 0, 0, 0, time.UTC), Items: []billing.RequestAccessRenewalItem{{CustomerID: customer, GraceEndsAt: new(time.Date(2027, 1, 23, 0, 0, 0, 0, time.UTC)), DiscountID: discount, PriceID: price}}}, func(c *Client) error {
+			_, err := c.Entitlements().RequestRenewal(ctx, billing.RequestAccessRenewalParams{ProductID: prod, GraceEndsAt: time.Date(2027, 1, 15, 0, 0, 0, 0, time.UTC), Items: []billing.RequestAccessRenewalItem{{CustomerID: customer, GraceEndsAt: new(time.Date(2027, 1, 23, 0, 0, 0, 0, time.UTC)), DiscountID: discount, PriceID: price}}}, WithIdempotencyKey("renew-1"))
+			return err
+		}},
 		{"POST /v1/entitlement-grants/{id}/revoke", "/v1/entitlement-grants/" + grant.String() + "/revoke", "", billing.RevokeEntitlementGrantParams{Reason: "r"}, func(c *Client) error {
 			_, err := c.Entitlements().Revoke(ctx, grant, billing.RevokeEntitlementGrantParams{Reason: "r"})
 			return err
@@ -651,7 +655,7 @@ func TestListsFollowTheirCursor(t *testing.T) {
 func TestOperationTypesSurviveTheWire(t *testing.T) {
 	for _, v := range []any{
 		&billing.CheckEntitlementsParams{}, &billing.EntitlementCheck{}, &billing.CustomerEntitlement{}, &billing.CreateEntitlementGrantParams{},
-		&billing.EntitlementGrant{}, &billing.RevokeEntitlementGrantParams{}, &billing.Customer{}, &billing.UpdateCustomerParams{},
+		&billing.EntitlementGrant{}, &billing.RevokeEntitlementGrantParams{}, &billing.RequestAccessRenewalParams{}, &billing.RequestAccessRenewalResult{}, &billing.Customer{}, &billing.UpdateCustomerParams{},
 		&billing.CustomerSettingsResult{}, &billing.EnsureCustomersParams{}, &billing.CreateCreditGrantParams{}, &billing.CreditGrant{},
 		&billing.Subscription{}, &billing.CancelSubscriptionParams{}, &billing.PreviewParams{}, &billing.Preview{},
 		&billing.CreateCheckoutSessionParams{}, &billing.CheckoutSession{}, &billing.CreateInvoiceParams{}, &billing.UpdateInvoiceParams{}, &billing.FinalizeInvoiceParams{}, &billing.Invoice{},

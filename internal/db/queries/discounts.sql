@@ -423,6 +423,17 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid
   AND id = sqlc.arg(id)::uuid
   AND status = 'active';
 
+-- name: UpdateCustomerDiscountExpiry :one
+UPDATE billing.customer_discounts
+SET expires_at = sqlc.narg(expires_at)::timestamptz,
+    updated_at = sqlc.arg(now)::timestamptz
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND customer_id = sqlc.arg(customer_id)::uuid
+  AND id = sqlc.arg(id)::uuid
+  AND status = 'active'
+  AND checkout_session_id IS NULL
+RETURNING *;
+
 -- name: DeleteCustomerDiscountsForCustomer :exec
 DELETE FROM billing.customer_discounts
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid

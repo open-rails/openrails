@@ -1718,6 +1718,55 @@ func (q *Queries) ShareLockUncappedDiscountCode(ctx context.Context, arg ShareLo
 	return i, err
 }
 
+const updateCustomerDiscountExpiry = `-- name: UpdateCustomerDiscountExpiry :one
+UPDATE billing.customer_discounts
+SET expires_at = $1::timestamptz,
+    updated_at = $2::timestamptz
+WHERE merchant_id = $3::uuid
+  AND customer_id = $4::uuid
+  AND id = $5::uuid
+  AND status = 'active'
+  AND checkout_session_id IS NULL
+RETURNING merchant_id, id, customer_id, discount_id, discount_code_id, status, source, claimed_via, expires_at, checkout_session_id, invoice_id, redeemed_at, revoked_at, created_at, updated_at
+`
+
+type UpdateCustomerDiscountExpiryParams struct {
+	ExpiresAt  *time.Time
+	Now        time.Time
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+	ID         uuid.UUID
+}
+
+func (q *Queries) UpdateCustomerDiscountExpiry(ctx context.Context, arg UpdateCustomerDiscountExpiryParams) (BillingCustomerDiscount, error) {
+	row := q.db.QueryRow(ctx, updateCustomerDiscountExpiry,
+		arg.ExpiresAt,
+		arg.Now,
+		arg.MerchantID,
+		arg.CustomerID,
+		arg.ID,
+	)
+	var i BillingCustomerDiscount
+	err := row.Scan(
+		&i.MerchantID,
+		&i.ID,
+		&i.CustomerID,
+		&i.DiscountID,
+		&i.DiscountCodeID,
+		&i.Status,
+		&i.Source,
+		&i.ClaimedVia,
+		&i.ExpiresAt,
+		&i.CheckoutSessionID,
+		&i.InvoiceID,
+		&i.RedeemedAt,
+		&i.RevokedAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const updateDiscount = `-- name: UpdateDiscount :one
 UPDATE billing.discounts
 SET name = $1::text,

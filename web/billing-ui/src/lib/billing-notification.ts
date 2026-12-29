@@ -96,6 +96,7 @@ export function isPaymentFailure(eventType: string | undefined): boolean {
 /** The event types OpenRails tells customers of; its operators' incidents
  * (`openrails.incident`) are not among them. */
 const customerEventTypes = new Set([
+  "access_renewal_required",
   "account_delinquency_cleared",
   "account_delinquent",
   "agreement_revoked",
@@ -139,7 +140,9 @@ export function billingNotificationAction(
       ? "update_payment_method"
       : type === "payment_authentication_required"
         ? "authenticate_payment"
-        : undefined)
+        : type === "access_renewal_required"
+          ? "resubscribe"
+          : undefined)
   return action === "update_payment_method" ||
     action === "resubscribe" ||
     action === "authenticate_payment" ||

@@ -209,3 +209,67 @@ type EntitlementGrantListParams struct {
 	LiveOnly    bool                 `form:"live"`
 	IDs         []EntitlementGrantID `form:"ids,comma"`
 }
+
+// AccessRenewalOutcome is what RequestRenewal did (or would do, when DryRun is
+// true) for one customer.
+type AccessRenewalOutcome string
+
+const (
+	// AccessRenewalOutcomeScheduled means the customer's access to ProductID
+	// is bounded to GraceEndsAt, any requested discount is attached, and an
+	// access_renewal_required notice is queued when Notify is true.
+	AccessRenewalOutcomeScheduled AccessRenewalOutcome = "scheduled"
+	// AccessRenewalOutcomeSkippedPaid means the customer already holds a live
+	// or unexpired paid subscription or live purchase on the product or its
+	// tier group and was left untouched with no notice.
+	AccessRenewalOutcomeSkippedPaid AccessRenewalOutcome = "skipped_paid"
+)
+
+// RequestAccessRenewalParams transitions 1 to MaxBatchItems unique customers
+// onto a finite grace period for ProductID ending at GraceEndsAt, optionally
+// attaching a grandfathered discount and queuing an access_renewal_required
+// notice. Notify defaults to true when nil. DryRun computes exact per-item
+// outcomes without mutating state or emitting notices.
+type RequestAccessRenewalParams struct {
+	ProductID   ProductID                  `json:"product_id"`
+	GraceEndsAt time.Time                  `json:"grace_ends_at"`
+	Notify      *bool                      `json:"notify,omitempty"`
+	DryRun      bool                       `json:"dry_run,omitempty"`
+	Note        *string                    `json:"note,omitempty"`
+	Items       []RequestAccessRenewalItem `json:"items"`
+}
+
+// RequestAccessRenewalItem names one customer in a renewal transition batch,
+// with an optional per-customer GraceEndsAt override (defaulting to the
+// batch-level GraceEndsAt), an optional discount (whose expiry defaults to the
+// item's effective GraceEndsAt), and an optional target recurring price for
+// displaying rates in the notice.
+type RequestAccessRenewalItem struct {
+	CustomerID        CustomerID `json:"customer_id"`
+	GraceEndsAt       *time.Time `json:"grace_ends_at,omitempty"`
+	DiscountID        DiscountID `json:"discount_id,omitzero"`
+	DiscountExpiresAt *time.Time `json:"discount_expires_at,omitempty"`
+	PriceID           PriceID    `json:"price_id,omitzero"`
+}
+
+// RequestAccessRenewalResult is the per-customer result of RequestRenewal in
+// request order.
+type RequestAccessRenewalResult struct {
+	DryRun      bool                             `json:"dry_run"`
+	GraceEndsAt time.Time                        `json:"grace_ends_at"`
+	Items       []RequestAccessRenewalItemResult `json:"items"`
+}
+
+// RequestAccessRenewalItemResult is what RequestRenewal did (or would do, when
+// DryRun is true) for one customer. GraceEndsAt is set to the customer's
+// effective deadline when Outcome is scheduled.
+type RequestAccessRenewalItemResult struct {
+	CustomerID         CustomerID           `json:"customer_id"`
+	Outcome            AccessRenewalOutcome `json:"outcome"`
+	GraceEndsAt        *time.Time           `json:"grace_ends_at,omitempty"`
+	GrantID            *EntitlementGrantID  `json:"grant_id"`
+	ShortenedGrants    int                  `json:"shortened_grants"`
+	CustomerDiscountID *CustomerDiscountID  `json:"customer_discount_id"`
+	DiscountAttached   bool                 `json:"discount_attached"`
+	NoticeQueued       bool                 `json:"notice_queued"`
+}

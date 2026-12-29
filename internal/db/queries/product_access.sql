@@ -1042,3 +1042,107 @@ WHERE o.merchant_id = sqlc.arg(merchant_id)::uuid
         AND adj.status = 'paid' AND adj.subscription_id = o.subscription_id
         AND adj.period_starts_at = o.period_starts_at
   );
+
+-- name: CustomerHasLivePaidProductOwnership :one
+-- Whether the customer holds live or unexpired paid ownership of product_id
+-- (or another product in tier_group): a live/unexpired subscription (primary
+-- or live subscription_item) or a live purchase window. Free grants and
+-- historical book_history rows are excluded.
+SELECT (
+    EXISTS (
+        SELECT 1
+        FROM billing.subscriptions s
+        LEFT JOIN billing.products sp ON sp.merchant_id = s.merchant_id AND sp.id = s.product_id
+        WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
+          AND s.customer_id = sqlc.arg(customer_id)::uuid
+          AND s.deleted_at IS NULL
+          AND (s.product_id = sqlc.arg(product_id)::uuid
+               OR (sqlc.narg(tier_group)::text IS NOT NULL
+                   AND COALESCE(s.tier_group, sp.tier_group) = sqlc.narg(tier_group)::text))
+          AND (s.status <> 'ended'
+               OR s.current_period_ends_at > sqlc.arg(now)::timestamptz
+               OR s.deletion_scheduled_at IS NOT NULL)
+    )
+    OR EXISTS (
+        SELECT 1
+        FROM billing.subscription_items si
+        JOIN billing.subscriptions s ON s.merchant_id = si.merchant_id AND s.id = si.subscription_id
+        LEFT JOIN billing.products ip ON ip.merchant_id = si.merchant_id AND ip.id = si.product_id
+        WHERE si.merchant_id = sqlc.arg(merchant_id)::uuid
+          AND si.customer_id = sqlc.arg(customer_id)::uuid
+          AND NOT si.is_primary AND si.removed_at IS NULL
+          AND s.deleted_at IS NULL
+          AND (si.product_id = sqlc.arg(product_id)::uuid
+               OR (sqlc.narg(tier_group)::text IS NOT NULL
+                   AND COALESCE(si.tier_group, ip.tier_group) = sqlc.narg(tier_group)::text))
+          AND (s.status <> 'ended'
+               OR s.current_period_ends_at > sqlc.arg(now)::timestamptz
+               OR s.deletion_scheduled_at IS NOT NULL)
+    )
+    OR EXISTS (
+        SELECT 1
+        FROM billing.product_access a
+        JOIN billing.products p ON p.merchant_id = a.merchant_id AND p.id = a.product_id
+        WHERE a.merchant_id = sqlc.arg(merchant_id)::uuid
+          AND a.customer_id = sqlc.arg(customer_id)::uuid
+          AND a.source_type = 'purchase'
+          AND a.revoked_at IS NULL
+          AND a.deleted_at IS NULL
+          AND (a.product_id = sqlc.arg(product_id)::uuid
+               OR (sqlc.narg(tier_group)::text IS NOT NULL
+                   AND p.tier_group = sqlc.narg(tier_group)::text))
+          AND (a.ends_at IS NULL OR a.ends_at > sqlc.arg(now)::timestamptz)
+    )
+)::boolean;
+
+-- name: ListLiveGrantsForProduct :many
+-- A customer's live free grants of one product (neither revoked nor deleted),
+-- in deterministic start order.
+SELECT * FROM billing.product_access pa
+WHERE pa.merchant_id = sqlc.arg(merchant_id)::uuid
+  AND pa.customer_id = sqlc.arg(customer_id)::uuid
+  AND pa.product_id = sqlc.arg(product_id)::uuid
+  AND pa.source_type = 'grant'
+  AND pa.revoked_at IS NULL
+  AND pa.deleted_at IS NULL
+ORDER BY pa.starts_at ASC, pa.id ASC;
+
+-- name: GetProductAccessByMigrationSource :one
+-- A migration grant recorded under its deterministic renewal source_id,
+-- removed or not.
+SELECT * FROM billing.product_access
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND customer_id = sqlc.arg(customer_id)::uuid
+  AND product_id = sqlc.arg(product_id)::uuid
+  AND source_type = 'grant'
+  AND grant_reason = 'migration'
+  AND source_id = sqlc.arg(source_id)::text
+ORDER BY id DESC
+LIMIT 1;
+
+-- name: BoundGrantsForRenewal :many
+-- Bounds every live free grant of (customer_id, product_id) that extends past
+-- grace_ends_at (or is indefinite): future-starting grants with
+-- starts_at >= grace_ends_at are soft-deleted; started or earlier-starting
+-- grants are bounded to grace_ends_at with requested_ends_at set so they never
+-- comp-roll and never block checkout.
+UPDATE billing.product_access pa SET
+    ends_at = CASE WHEN pa.starts_at < sqlc.arg(grace_ends_at)::timestamptz
+        THEN sqlc.arg(grace_ends_at)::timestamptz ELSE pa.ends_at END,
+    granted_ends_at = CASE WHEN pa.starts_at < sqlc.arg(grace_ends_at)::timestamptz
+        THEN LEAST(COALESCE(pa.granted_ends_at, sqlc.arg(grace_ends_at)::timestamptz), sqlc.arg(grace_ends_at)::timestamptz)
+        ELSE pa.granted_ends_at END,
+    requested_ends_at = CASE WHEN pa.starts_at < sqlc.arg(grace_ends_at)::timestamptz
+        THEN COALESCE(pa.requested_ends_at, sqlc.arg(grace_ends_at)::timestamptz)
+        ELSE pa.requested_ends_at END,
+    deleted_at = CASE WHEN pa.starts_at >= sqlc.arg(grace_ends_at)::timestamptz
+        THEN sqlc.arg(now)::timestamptz ELSE pa.deleted_at END,
+    updated_at = sqlc.arg(now)::timestamptz
+WHERE pa.merchant_id = sqlc.arg(merchant_id)::uuid
+  AND pa.customer_id = sqlc.arg(customer_id)::uuid
+  AND pa.product_id = sqlc.arg(product_id)::uuid
+  AND pa.source_type = 'grant'
+  AND pa.revoked_at IS NULL
+  AND pa.deleted_at IS NULL
+  AND (pa.ends_at IS NULL OR pa.ends_at > sqlc.arg(grace_ends_at)::timestamptz)
+RETURNING pa.*;

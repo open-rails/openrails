@@ -178,6 +178,7 @@ An entitlement is a plain string a product grants. A customer holds a key during
 | `List` | keys held, by customer or by key: a page of users in one call |
 | `CreateGrant` | grant one product free for `Hours`, until `EndsAt`, or indefinitely; accepts `openrails.WithIdempotencyKey` |
 | `Grant` | grant up to 100 products free, all or none, for `Hours`, until `EndsAt`, or indefinitely; accepts `openrails.WithIdempotencyKey` |
+| `RequestRenewal` | transition up to 100 customers onto a finite grace period for one product, optionally attaching a discount and queuing an `access_renewal_required` notice; supports `DryRun` and accepts `openrails.WithIdempotencyKey` |
 | `ListGrants` | the windows of products customers hold, bought, subscribed or granted: the grant to revoke |
 | `Revoke` | revoke one window, with a reason |
 

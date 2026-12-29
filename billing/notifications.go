@@ -51,7 +51,7 @@ func CustomerNotificationActionRequested(kind string) bool {
 	switch kind {
 	case "payment_method_failed", "payment_method_update_required", "payment_authentication_required",
 		"invoice_due", "invoice_overdue", "invoice_collection_stopped", "account_delinquent",
-		"balance_low", "balance_depleted", "receivable_high":
+		"balance_low", "balance_depleted", "receivable_high", "access_renewal_required":
 		return true
 	default:
 		return false

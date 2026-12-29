@@ -92,13 +92,14 @@ func OneTime(eventType, eventID string) Change {
 	return Change{Key: eventPrefix + strings.TrimPrefix(eventID, "ntf_"), Kind: eventType}
 }
 
-// The kinds a subscription's or an invoice's notices take.
+// The kinds a subscription's, invoice's, or product's ongoing notices take.
 const (
-	PaymentFailed        = "payment_method_failed"
-	UpdateMethod         = "payment_method_update_required"
-	AuthenticationNeeded = "payment_authentication_required"
-	CollectionStopped    = "invoice_collection_stopped"
-	AccessEnded          = "subscription_ended"
+	PaymentFailed         = "payment_method_failed"
+	UpdateMethod          = "payment_method_update_required"
+	AuthenticationNeeded  = "payment_authentication_required"
+	CollectionStopped     = "invoice_collection_stopped"
+	AccessEnded           = "subscription_ended"
+	AccessRenewalRequired = "access_renewal_required"
 )
 
 const (
@@ -121,6 +122,9 @@ func SubscriptionKey(id uuid.UUID, kind string) string {
 
 // InvoiceKey is the notice of kind about an invoice.
 func InvoiceKey(id uuid.UUID, kind string) string { return "invoice:" + id.String() + ":" + kind }
+
+// AccessRenewalKey is the ongoing access-renewal notice for a product.
+func AccessRenewalKey(productID uuid.UUID) string { return "access_renewal:" + productID.String() }
 
 // Of is the change a fact of eventType with data, logged as eventID
 // (ntf_<id>), makes to an ongoing notice; false when it changes none, a fact
@@ -146,6 +150,8 @@ func Of(eventType string, data models.NotificationData, eventID string) (Change,
 		if !data.AccessEnded {
 			return Change{}, false
 		}
+	case kind == AccessRenewalRequired:
+		// Ongoing under access_renewal:<product_id> when ProductID is set.
 	case kind == subscriptionRenewed && eventType != Updated:
 		if !data.DowngradeApplied {
 			return Change{}, false
@@ -176,8 +182,8 @@ func Told(eventType string, data models.NotificationData, eventID string) (Chang
 	return OneTime(eventType, eventID), true
 }
 
-// subjectKey is the notice of kind about the subscription or invoice data
-// names.
+// subjectKey is the notice of kind about the subscription, invoice, or product
+// data names.
 func subjectKey(data models.NotificationData, kind string) (string, bool) {
 	switch {
 	case kind == "":
@@ -186,14 +192,17 @@ func subjectKey(data models.NotificationData, kind string) (string, bool) {
 		return SubscriptionKey(data.SubscriptionID.UUID(), kind), true
 	case !data.InvoiceID.IsZero():
 		return InvoiceKey(data.InvoiceID.UUID(), kind), true
+	case kind == AccessRenewalRequired && !data.ProductID.IsZero():
+		return AccessRenewalKey(data.ProductID.UUID()), true
 	}
 	return "", false
 }
 
-// Ref names one notice: its kind about a subscription or an invoice.
+// Ref names one notice: its kind about a subscription, an invoice, or a product.
 type Ref struct {
 	Subscription uuid.UUID
 	Invoice      uuid.UUID
+	Product      uuid.UUID
 	Kind         string
 }
 
@@ -203,17 +212,30 @@ func Subscription(id uuid.UUID, kind string) Ref { return Ref{Subscription: id, 
 // Invoice is the notice of kind about invoice id.
 func Invoice(id uuid.UUID, kind string) Ref { return Ref{Invoice: id, Kind: kind} }
 
+// Product is the notice of kind about product id.
+func Product(id uuid.UUID, kind string) Ref { return Ref{Product: id, Kind: kind} }
+
 // Key is the notice's id at its destination.
 func (r Ref) Key() string {
-	if r.Subscription != uuid.Nil {
+	switch {
+	case r.Subscription != uuid.Nil:
 		return SubscriptionKey(r.Subscription, r.Kind)
+	case r.Invoice != uuid.Nil:
+		return InvoiceKey(r.Invoice, r.Kind)
+	case r.Kind == AccessRenewalRequired && r.Product != uuid.Nil:
+		return AccessRenewalKey(r.Product)
 	}
-	return InvoiceKey(r.Invoice, r.Kind)
+	return ""
 }
 
 // Data is what a notice_resolved fact of r carries.
 func (r Ref) Data() models.NotificationData {
-	return models.NotificationData{NoticeKind: r.Kind, SubscriptionID: billing.SubscriptionID(r.Subscription), InvoiceID: billing.InvoiceID(r.Invoice)}
+	return models.NotificationData{
+		NoticeKind:     r.Kind,
+		SubscriptionID: billing.SubscriptionID(r.Subscription),
+		InvoiceID:      billing.InvoiceID(r.Invoice),
+		ProductID:      billing.ProductID(r.Product),
+	}
 }
 
 // Delivery is what the notice job knows of the notice it hands its

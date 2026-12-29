@@ -58,37 +58,62 @@ func Resolve(ctx context.Context, q *gen.Queries, customer uuid.UUID, at time.Ti
 // Update records an ongoing notice's content at at when it changed: a
 // notice_updated fact of the notice's kind with data, whose job publishes it
 // over the notice, unread again. The same content again, or one naming no
-// subscription or invoice, records nothing, so a repeated call never marks the
-// notice unread. Its case's email is not sent again.
+// subscription, invoice, or product, records nothing, so a repeated call never
+// marks the notice unread. Its case's email is not sent again.
 func Update(ctx context.Context, q *gen.Queries, customer uuid.UUID, kind string, data models.NotificationData, at time.Time) error {
+	_, err := UpdateIfChanged(ctx, q, customer, kind, data, at)
+	return err
+}
+
+// UpdateIfChanged is Update, reporting whether a notice_updated fact was
+// recorded.
+func UpdateIfChanged(ctx context.Context, q *gen.Queries, customer uuid.UUID, kind string, data models.NotificationData, at time.Time) (bool, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
-		return err
+		return false, err
 	}
 	ref, ok := refOf(data, kind)
 	if !ok {
-		return nil
+		return false, nil
 	}
 	last, shown, found, err := latest(ctx, q, mid.UUID(), customer, ref)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if found && !last.Withdrawn && sameContent(shown, data) {
-		return nil
+		return false, nil
 	}
 	data.NoticeKind = kind
 	raw, err := json.Marshal(data)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if at.IsZero() {
 		at = db.BusinessTimeOf(q, time.Now())
 	}
-	_, err = billingfact.Record(ctx, q, billingfact.Fact{
+	recordedAt, err := billingfact.Record(ctx, q, billingfact.Fact{
 		ID:         uuidutil.NewV7(),
 		MerchantID: mid.UUID(), CustomerID: customer, EventType: notice.Updated, Data: raw, CreatedAt: at.UTC(),
 	})
-	return err
+	return !recordedAt.IsZero(), err
+}
+
+// WouldChange reports whether publishing kind with data for customer would
+// create a new notice or update an existing open notice's content.
+func WouldChange(ctx context.Context, q *gen.Queries, customer uuid.UUID, kind string, data models.NotificationData) (bool, error) {
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return false, err
+	}
+	ref, ok := refOf(data, kind)
+	if !ok {
+		return true, nil
+	}
+	last, shown, found, err := latest(ctx, q, mid.UUID(), customer, ref)
+	if err != nil {
+		return false, err
+	}
+	return !(found && !last.Withdrawn && sameContent(shown, data)), nil
 }
 
 // Open reports whether the customer's notice is shown: the latest fact that
@@ -105,9 +130,14 @@ func Open(ctx context.Context, q *gen.Queries, customer uuid.UUID, ref notice.Re
 // latest is the notice's latest change on the log, with the content it
 // carries; found is false when the log holds none.
 func latest(ctx context.Context, q *gen.Queries, merchantID, customer uuid.UUID, ref notice.Ref) (notice.Change, models.NotificationData, bool, error) {
-	subject := billing.InvoiceID(ref.Invoice).String()
-	if ref.Subscription != uuid.Nil {
+	var subject string
+	switch {
+	case ref.Subscription != uuid.Nil:
 		subject = billing.SubscriptionID(ref.Subscription).String()
+	case ref.Invoice != uuid.Nil:
+		subject = billing.InvoiceID(ref.Invoice).String()
+	case ref.Product != uuid.Nil:
+		subject = billing.ProductID(ref.Product).String()
 	}
 	rows, err := q.ListNoticeChanges(ctx, gen.ListNoticeChangesParams{MerchantID: merchantID, CustomerID: customer, Kind: ref.Kind, Subject: subject})
 	if err != nil {
@@ -131,6 +161,8 @@ func refOf(data models.NotificationData, kind string) (notice.Ref, bool) {
 		return notice.Subscription(data.SubscriptionID.UUID(), kind), true
 	case !data.InvoiceID.IsZero():
 		return notice.Invoice(data.InvoiceID.UUID(), kind), true
+	case kind == notice.AccessRenewalRequired && !data.ProductID.IsZero():
+		return notice.Product(data.ProductID.UUID(), kind), true
 	}
 	return notice.Ref{}, false
 }

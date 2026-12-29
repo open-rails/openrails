@@ -743,6 +743,13 @@ var sdkDispatchTable = map[string]sdkDispatchFunc{
 		out, err := s.GrantProductAccess(ctx, req.IdempotencyKey, p.Items)
 		return billing.CreateEntitlementGrantBatchResult{Items: out}, err
 	},
+	"POST /v1/entitlement-grants/request-renewal": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
+		p, err := sdktransport.DecodeParams[billing.RequestAccessRenewalParams](req.In)
+		if err != nil {
+			return nil, err
+		}
+		return s.RequestAccessRenewal(ctx, req.IdempotencyKey, p)
+	},
 	"POST /v1/entitlement-grants/{id}/revoke": func(ctx context.Context, _ *SDKTransport, s *service.Service, req sdktransport.Request) (any, error) {
 		id, err := billing.ParseEntitlementGrantID(req.Args[0])
 		if err != nil {
