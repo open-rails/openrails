@@ -559,6 +559,9 @@ func (s *EntitlementService) GrantProducts(ctx context.Context, key string, batc
 		if err := gen.New(tx).LockAccessGrantKey(ctx, gen.LockAccessGrantKeyParams{MerchantID: mid.UUID(), IdempotencyKey: key}); err != nil {
 			return err
 		}
+		if err := lockGrantCustomers(ctx, gen.New(tx), mid.UUID(), batch); err != nil {
+			return err
+		}
 		bound := NewEntitlementService(s.db.NewWithPgxTx(tx), s.clock)
 		ids := make([]uuid.UUID, len(batch))
 		createdCount := 0
@@ -604,4 +607,20 @@ func (s *EntitlementService) GrantProducts(ctx context.Context, key string, batc
 		return nil
 	})
 	return out, err
+}
+
+// lockGrantCustomers locks the batch's existing customers in id order, as a
+// renewal wave does, so two batches never wait on each other.
+func lockGrantCustomers(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, batch []Grant) error {
+	customers := make([]uuid.UUID, len(batch))
+	for i, g := range batch {
+		customers[i] = g.CustomerID
+	}
+	slices.SortFunc(customers, func(a, b uuid.UUID) int { return bytes.Compare(a[:], b[:]) })
+	for _, id := range slices.Compact(customers) {
+		if err := lockOwner(ctx, q, merchantID, id); err != nil {
+			return err
+		}
+	}
+	return nil
 }
