@@ -66,9 +66,13 @@ func resolveRestored(ctx context.Context, d *db.DB, n *models.NotificationEvent)
 	if err != nil {
 		return err
 	}
-	refs, err := notificationinbox.OpenAccessRenewals(ctx, q, n.CustomerID, productIDs...)
+	open, err := notificationinbox.OpenAccessRenewals(ctx, q, n.CustomerID, productIDs...)
 	if err != nil {
 		return err
+	}
+	var refs []notice.Ref
+	for _, renewal := range open {
+		refs = append(refs, renewal.Ref)
 	}
 	if renewal {
 		lapsed, err := q.SubscriptionEndedNotificationExistsSince(ctx, gen.SubscriptionEndedNotificationExistsSinceParams{MerchantID: mid.UUID(), CustomerID: n.CustomerID,

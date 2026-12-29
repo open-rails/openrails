@@ -2,6 +2,7 @@ package notice
 
 import (
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -15,10 +16,11 @@ func TestFactsMapToTheirNotices(t *testing.T) {
 	sub, invoice, prod, fact := uuid.New(), uuid.New(), uuid.New(), uuid.New()
 	onSub := models.NotificationData{SubscriptionID: billing.SubscriptionID(sub)}
 	onInvoice := models.NotificationData{InvoiceID: billing.InvoiceID(invoice)}
-	onProduct := models.NotificationData{ProductID: billing.ProductID(prod)}
+	ends := time.Date(2027, 1, 15, 0, 0, 0, 0, time.UTC)
+	onProduct := models.NotificationData{ProductID: billing.ProductID(prod), EndedAt: &ends}
 	subKey := "subscription:" + sub.String() + ":"
-	renewalKey := AccessRenewalKey(prod)
-	reminderKey := AccessRenewalReminderKey(prod)
+	renewalKey := "product:" + prod.String() + ":access_renewal_required:1799971200000000"
+	reminderKey := "product:" + prod.String() + ":access_renewal_reminder:1799971200000000"
 	for _, c := range []struct {
 		name, eventType string
 		data            models.NotificationData
@@ -35,12 +37,10 @@ func TestFactsMapToTheirNotices(t *testing.T) {
 		{"access kept", AccessEnded, onSub, Change{}, false},
 		{"access ended", AccessEnded, models.NotificationData{SubscriptionID: onSub.SubscriptionID, AccessEnded: true}, Change{Key: subKey + AccessEnded, Kind: AccessEnded}, true},
 		{"access renewal", AccessRenewalRequired, onProduct, Change{Key: renewalKey, Kind: AccessRenewalRequired}, true},
-		{"access renewal update", Updated, models.NotificationData{ProductID: billing.ProductID(prod), NoticeKind: AccessRenewalRequired}, Change{Key: renewalKey, Kind: AccessRenewalRequired}, true},
-		{"access renewal resolution", Resolved, Product(prod, AccessRenewalRequired).Data(), Change{Key: renewalKey, Kind: AccessRenewalRequired, Withdrawn: true}, true},
+		{"access renewal resolution", Resolved, AccessRenewal(prod, AccessRenewalRequired, ends).Data(), Change{Key: renewalKey, Kind: AccessRenewalRequired, Withdrawn: true}, true},
 		{"access renewal without product", AccessRenewalRequired, models.NotificationData{}, Change{Key: "event:" + fact.String(), Kind: AccessRenewalRequired}, true},
 		{"access renewal reminder", AccessRenewalReminder, onProduct, Change{Key: reminderKey, Kind: AccessRenewalReminder}, true},
-		{"access renewal reminder update", Updated, models.NotificationData{ProductID: billing.ProductID(prod), NoticeKind: AccessRenewalReminder}, Change{Key: reminderKey, Kind: AccessRenewalReminder}, true},
-		{"access renewal reminder resolution", Resolved, Product(prod, AccessRenewalReminder).Data(), Change{Key: reminderKey, Kind: AccessRenewalReminder, Withdrawn: true}, true},
+		{"access renewal reminder resolution", Resolved, AccessRenewal(prod, AccessRenewalReminder, ends).Data(), Change{Key: reminderKey, Kind: AccessRenewalReminder, Withdrawn: true}, true},
 		{"access renewal reminder without product", AccessRenewalReminder, models.NotificationData{}, Change{Key: "event:" + fact.String(), Kind: AccessRenewalReminder}, true},
 		{"downgrade", "subscription_renewed", models.NotificationData{SubscriptionID: onSub.SubscriptionID, DowngradeApplied: true}, Change{Key: "event:" + fact.String(), Kind: "subscription_renewed"}, true},
 		{"renewal", "subscription_renewed", onSub, Change{}, false},

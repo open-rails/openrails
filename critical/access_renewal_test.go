@@ -241,6 +241,7 @@ func TestAccessRenewals(t *testing.T) {
 		require.True(t, w.holds(t, w.alice, later.Add(-time.Microsecond)))
 		require.False(t, w.holds(t, w.alice, later))
 		require.Contains(t, w.mailed(t, 2), later.UTC().Format("January 2, 2006"))
+		require.Len(t, loggedFacts(t, w.world, "notice_resolved"), 1, "the notice of the earlier deadline is withdrawn")
 
 		// The first wave sent again once its stored answer has expired.
 		_, err = w.pool.Exec(t.Context(), "DELETE FROM "+pgx.Identifier{w.schema, "idempotency_keys"}.Sanitize()+" WHERE operation = 'entitlements.request_renewal'")
@@ -251,10 +252,9 @@ func TestAccessRenewals(t *testing.T) {
 		require.True(t, w.holds(t, w.alice, later.Add(-time.Microsecond)))
 
 		// Access past the deadline withdraws the notice of it.
-		require.Empty(t, loggedFacts(t, w.world, "notice_resolved"))
 		_, err = w.alphaRemote.Entitlements().Grant(t.Context(), []billing.CreateEntitlementGrantParams{{CustomerID: w.alice, ProductID: w.product.ID}}, openrails.WithIdempotencyKey("kept-by-staff"))
 		require.NoError(t, err)
-		require.Len(t, loggedFacts(t, w.world, "notice_resolved"), 1)
+		require.Len(t, loggedFacts(t, w.world, "notice_resolved"), 2)
 		w.mailed(t, 2)
 	})
 

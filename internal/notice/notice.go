@@ -10,7 +10,9 @@ package notice
 import (
 	"context"
 	"slices"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/riverqueue/river"
@@ -124,13 +126,11 @@ func SubscriptionKey(id uuid.UUID, kind string) string {
 // InvoiceKey is the notice of kind about an invoice.
 func InvoiceKey(id uuid.UUID, kind string) string { return "invoice:" + id.String() + ":" + kind }
 
-// AccessRenewalKey is the ongoing access-renewal notice for a product.
-func AccessRenewalKey(productID uuid.UUID) string { return "access_renewal:" + productID.String() }
-
-// AccessRenewalReminderKey is the ongoing pre-deadline access-renewal reminder
-// notice for a product.
-func AccessRenewalReminderKey(productID uuid.UUID) string {
-	return "access_renewal_reminder:" + productID.String()
+// AccessRenewalKey is the notice of kind, an access renewal's or its
+// reminder's, about product's access ending at endsAt. Another deadline is
+// another notice: a destination emails a notice once, when it first shows it.
+func AccessRenewalKey(product uuid.UUID, kind string, endsAt time.Time) string {
+	return "product:" + product.String() + ":" + kind + ":" + strconv.FormatInt(endsAt.UnixMicro(), 10)
 }
 
 // Of is the change a fact of eventType with data, logged as eventID
@@ -158,8 +158,7 @@ func Of(eventType string, data models.NotificationData, eventID string) (Change,
 			return Change{}, false
 		}
 	case kind == AccessRenewalRequired || kind == AccessRenewalReminder:
-		// Ongoing under access_renewal:<product_id> or
-		// access_renewal_reminder:<product_id> when ProductID is set.
+		// Its product and deadline key it.
 	case kind == subscriptionRenewed && eventType != Updated:
 		if !data.DowngradeApplied {
 			return Change{}, false
@@ -200,19 +199,19 @@ func subjectKey(data models.NotificationData, kind string) (string, bool) {
 		return SubscriptionKey(data.SubscriptionID.UUID(), kind), true
 	case !data.InvoiceID.IsZero():
 		return InvoiceKey(data.InvoiceID.UUID(), kind), true
-	case kind == AccessRenewalRequired && !data.ProductID.IsZero():
-		return AccessRenewalKey(data.ProductID.UUID()), true
-	case kind == AccessRenewalReminder && !data.ProductID.IsZero():
-		return AccessRenewalReminderKey(data.ProductID.UUID()), true
+	case (kind == AccessRenewalRequired || kind == AccessRenewalReminder) && !data.ProductID.IsZero() && data.EndedAt != nil:
+		return AccessRenewalKey(data.ProductID.UUID(), kind, *data.EndedAt), true
 	}
 	return "", false
 }
 
-// Ref names one notice: its kind about a subscription, an invoice, or a product.
+// Ref names one notice: its kind about a subscription, an invoice, or
+// product's access ending at EndsAt.
 type Ref struct {
 	Subscription uuid.UUID
 	Invoice      uuid.UUID
 	Product      uuid.UUID
+	EndsAt       time.Time
 	Kind         string
 }
 
@@ -222,32 +221,29 @@ func Subscription(id uuid.UUID, kind string) Ref { return Ref{Subscription: id, 
 // Invoice is the notice of kind about invoice id.
 func Invoice(id uuid.UUID, kind string) Ref { return Ref{Invoice: id, Kind: kind} }
 
-// Product is the notice of kind about product id.
-func Product(id uuid.UUID, kind string) Ref { return Ref{Product: id, Kind: kind} }
+// AccessRenewal is the notice of kind about product's access ending at endsAt.
+func AccessRenewal(product uuid.UUID, kind string, endsAt time.Time) Ref {
+	return Ref{Product: product, EndsAt: endsAt, Kind: kind}
+}
 
 // Key is the notice's id at its destination.
 func (r Ref) Key() string {
 	switch {
 	case r.Subscription != uuid.Nil:
 		return SubscriptionKey(r.Subscription, r.Kind)
-	case r.Invoice != uuid.Nil:
-		return InvoiceKey(r.Invoice, r.Kind)
-	case r.Kind == AccessRenewalRequired && r.Product != uuid.Nil:
-		return AccessRenewalKey(r.Product)
-	case r.Kind == AccessRenewalReminder && r.Product != uuid.Nil:
-		return AccessRenewalReminderKey(r.Product)
+	case r.Product != uuid.Nil:
+		return AccessRenewalKey(r.Product, r.Kind, r.EndsAt)
 	}
-	return ""
+	return InvoiceKey(r.Invoice, r.Kind)
 }
 
 // Data is what a notice_resolved fact of r carries.
 func (r Ref) Data() models.NotificationData {
-	return models.NotificationData{
-		NoticeKind:     r.Kind,
-		SubscriptionID: billing.SubscriptionID(r.Subscription),
-		InvoiceID:      billing.InvoiceID(r.Invoice),
-		ProductID:      billing.ProductID(r.Product),
+	data := models.NotificationData{NoticeKind: r.Kind, SubscriptionID: billing.SubscriptionID(r.Subscription), InvoiceID: billing.InvoiceID(r.Invoice)}
+	if r.Product != uuid.Nil {
+		data.ProductID, data.EndedAt = billing.ProductID(r.Product), &r.EndsAt
 	}
+	return data
 }
 
 // Delivery is what the notice job knows of the notice it hands its

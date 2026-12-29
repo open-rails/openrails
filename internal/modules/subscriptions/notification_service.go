@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -217,13 +218,15 @@ func RecordAccessRenewalReminder(ctx context.Context, database *db.DB, customer 
 			return err
 		}
 
-		open, reqData, openedAt, err := notificationinbox.OpenState(ctx, q, customer, notice.Product(prod.ID, notice.AccessRenewalRequired))
-		if err != nil || !open {
+		open, err := notificationinbox.OpenAccessRenewals(ctx, q, customer, prod.ID)
+		if err != nil {
 			return err
 		}
-		if openedAt.After(minCreatedAt) {
+		asked := slices.IndexFunc(open, func(a notificationinbox.AccessRenewal) bool { return a.Ref.Kind == notice.AccessRenewalRequired })
+		if asked < 0 || open[asked].ToldAt.After(minCreatedAt) {
 			return nil
 		}
+		reqData := open[asked].Data
 
 		productName := reqData.ProductName
 		if productName == "" {

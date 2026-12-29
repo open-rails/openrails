@@ -485,11 +485,11 @@ func (s *Service) previewAccessRenewalItem(
 			}
 			if !alreadyForKey {
 				noticeData := buildAccessRenewalNoticeData(prod, productName, plan.Deadline, item.price, item.discountedAmount, item.discount, effectiveDiscountExp)
-				wouldChange, err := notificationinbox.WouldChange(ctx, q, item.customerID.UUID(), notice.AccessRenewalRequired, noticeData)
+				open, err := notificationinbox.OpenAccessRenewals(ctx, q, item.customerID.UUID(), prod.ID)
 				if err != nil {
 					return out, err
 				}
-				out.NoticeQueued = wouldChange
+				out.NoticeQueued = !slices.ContainsFunc(open, func(a notificationinbox.AccessRenewal) bool { return a.Shows(noticeData) })
 			}
 		}
 	}
@@ -762,9 +762,9 @@ func accessRenewalRequestDigest(productID billing.ProductID, graceEndsAt time.Ti
 	return hex.EncodeToString(sum[:]), nil
 }
 
-// recordAccessRenewalNoticeTx tells the customer their deadline when their
-// notice does not show it yet: the whole notice again, so that a later wave's
-// is emailed too.
+// recordAccessRenewalNoticeTx tells the customer their deadline unless their
+// notice already shows it. A later wave's deadline is a new notice, emailed
+// like the first, and withdraws the one of the deadline before.
 func recordAccessRenewalNoticeTx(
 	ctx context.Context,
 	q *gen.Queries,
@@ -787,18 +787,21 @@ func recordAccessRenewalNoticeTx(
 		return false, err
 	}
 	noticeData := buildAccessRenewalNoticeData(prod, productName, graceEndsAt, resolvedPrice, discountedAmount, discount, discountExpiresAt)
-	change, err := notificationinbox.WouldChange(ctx, q, customerID, notice.AccessRenewalRequired, noticeData)
-	if err != nil || !change {
+	open, err := notificationinbox.OpenAccessRenewals(ctx, q, customerID, prod.ID)
+	if err != nil {
 		return false, err
 	}
-	// A reminder of an earlier wave would show its deadline and rate.
-	reminder := notice.Product(prod.ID, notice.AccessRenewalReminder)
-	if open, err := notificationinbox.Open(ctx, q, customerID, reminder); err != nil {
-		return false, err
-	} else if open {
-		if err := notificationinbox.Resolve(ctx, q, customerID, now, reminder); err != nil {
-			return false, err
+	var stale []notice.Ref
+	for _, a := range open {
+		if a.Shows(noticeData) {
+			return false, nil
 		}
+		if a.Ref.Kind == notice.AccessRenewalReminder || !a.Ref.EndsAt.Equal(graceEndsAt) {
+			stale = append(stale, a.Ref)
+		}
+	}
+	if err := notificationinbox.Resolve(ctx, q, customerID, now, stale...); err != nil {
+		return false, err
 	}
 	raw, err := json.Marshal(noticeData)
 	if err != nil {
