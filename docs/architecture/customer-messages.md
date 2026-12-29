@@ -62,7 +62,7 @@ Every message carries, when known: `merchant_name`, `support_url`, `billing_url`
 | `openrails.subscription_changed` | | `product_name`, `to_product_name`, `amount`, `quantity`, `effective_at`, `subscription_id` |
 | `openrails.subscription_plan_change_scheduled` | | `product_name`, `to_product_name`, `old_amount`, `new_amount`, `effective_at`, `subscription_id` |
 | `openrails.subscription_reprice_scheduled` | | `product_name`, `old_amount`, `new_amount`, `effective_at`, `subscription_id` |
-| `openrails.access_renewal_required`, `openrails.access_renewal_reminder` | `product_name`, `ends_at`, `discount_expires_at`, `amount`, `old_amount`, `billing_interval` | `ended_at`, `billing_interval_months`, `billing_interval_hours`, `discount_id`, `discount_duration`, `discount_expires_at`, `recovery_action` |
+| `openrails.access_renewal_required`, `openrails.access_renewal_reminder` | `product_name`, `ends_at`, `discount_expires_at`, `amount`, `old_amount`, `billing_interval` | `ended_at`, `billing_interval_months`, `billing_interval_hours`, `discount_id`, `discount_duration`, `discount_duration_cycles`, `discount_expires_at`, `recovery_action` |
 
 Any of the shown keys a category lacks may also arrive as data when its fact names it; `from_product_name`, `payment_id` and `invoice_number` can appear on any category whose fact carries them.
 

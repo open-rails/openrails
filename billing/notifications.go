@@ -192,8 +192,10 @@ type NotificationData struct {
 
 	// Access renewal discount context (access_renewal_required,
 	// access_renewal_reminder): the attached discount's ID, duration
-	// (forever, once, repeating), and effective claim deadline.
-	DiscountID        DiscountID       `json:"discount_id,omitzero"`
-	DiscountDuration  DiscountDuration `json:"discount_duration,omitempty"`
-	DiscountExpiresAt *time.Time       `json:"discount_expires_at,omitempty"`
+	// (forever, once, repeating), its billing cycles when repeating, and
+	// effective claim deadline.
+	DiscountID             DiscountID       `json:"discount_id,omitzero"`
+	DiscountDuration       DiscountDuration `json:"discount_duration,omitempty"`
+	DiscountDurationCycles *int             `json:"discount_duration_cycles,omitempty"`
+	DiscountExpiresAt      *time.Time       `json:"discount_expires_at,omitempty"`
 }

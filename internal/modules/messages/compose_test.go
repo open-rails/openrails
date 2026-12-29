@@ -176,8 +176,20 @@ func TestNotices(t *testing.T) {
 	})
 	requireText(t, onceDiscountRenewal, "Action required: renew your Pro access",
 		"Your Pro access ends on January 1, 2027.",
-		"Your discounted rate of 14.95 USD per month (regularly 24.95 USD) applies automatically at checkout when you subscribe before December 28, 2026.",
+		"Your discounted first payment of 14.95 USD applies automatically at checkout when you subscribe before December 28, 2026.",
+		"After it, the regular price of 24.95 USD per month applies.",
+		"Your first payment: 14.95 USD",
 		"Offer expires: December 28, 2026")
+	repeatingRenewal := alpha(models.NotificationAccessRenewalRequired, models.NotificationData{
+		ProductName: "Pro", EndedAt: &from, Currency: "USD",
+		Amount: amount(14_950_000), OldAmount: amount(24_950_000),
+		DiscountDuration: billing.DiscountDurationRepeating, DiscountDurationCycles: new(3), DiscountExpiresAt: &from,
+		BillingIntervalMonths: &months1, RecoveryAction: billing.NotificationRecoveryResubscribe,
+	})
+	requireText(t, repeatingRenewal, "Action required: renew your Pro access",
+		"Your discounted rate of 14.95 USD per month for your first 3 payments applies automatically at checkout when you subscribe before January 1, 2027.",
+		"After them, the regular price of 24.95 USD per month applies.",
+		"Your first 3 payments: 14.95 USD")
 	if strings.Contains(text(onceDiscountRenewal), "grandfathered") {
 		t.Errorf("non-forever discount must not claim grandfathered rate:\n%s", text(onceDiscountRenewal))
 	}

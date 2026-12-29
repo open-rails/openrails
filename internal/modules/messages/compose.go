@@ -111,6 +111,7 @@ func (d *draft) data(f fact, amount func(*int64) string, product, to string) {
 		{"collection_method", string(n.CollectionMethod)},
 		{"discount_id", id(n.DiscountID.IsZero(), n.DiscountID.String())},
 		{"discount_duration", string(n.DiscountDuration)},
+		{"discount_duration_cycles", quantity(n.DiscountDurationCycles)},
 		{"discount_expires_at", day(n.DiscountExpiresAt)},
 		{"voided", flag(n.Voided)}, {"access_ended", flag(n.AccessEnded)}, {"downgrade_applied", flag(n.DowngradeApplied)},
 	} {
@@ -433,28 +434,39 @@ func composeAccessRenewal(m *draft, reminder bool, d models.NotificationData, pr
 		}
 	}
 	if d.OldAmount != nil && d.Amount != nil && *d.OldAmount > *d.Amount && amount(d.Amount) != "" {
-		rateKind := "discounted rate"
-		if d.DiscountDuration == billing.DiscountDurationForever {
-			rateKind = "grandfathered rate"
-		}
-		rate := amount(d.Amount) + with(" per ", intervalUnit)
-		if reg := amount(d.OldAmount); reg != "" {
-			rate += " (regularly " + reg + ")"
-		}
+		per := with(" per ", intervalUnit)
+		rate, regular := amount(d.Amount), amount(d.OldAmount)
 		claimBy := endsAt
 		earlierOfferDeadline := false
 		if discountEndsAt := day(d.DiscountExpiresAt); discountEndsAt != "" && (d.EndedAt == nil || d.DiscountExpiresAt.Before(*d.EndedAt)) {
 			claimBy = discountEndsAt
 			earlierOfferDeadline = discountEndsAt != endsAt
 		}
-		m.say("Your " + rateKind + " of " + rate + " applies automatically at checkout" + with(" when you subscribe before ", claimBy) + ".")
+		atCheckout := " applies automatically at checkout" + with(" when you subscribe before ", claimBy) + "."
+		rateLabel := "Your rate"
+		switch cycles := d.DiscountDurationCycles; {
+		case d.DiscountDuration == billing.DiscountDurationForever:
+			m.say("Your grandfathered rate of " + rate + per + " (regularly " + regular + ")" + atCheckout)
+		case d.DiscountDuration == billing.DiscountDurationRepeating && (cycles == nil || *cycles > 1):
+			payments := "first payments"
+			if cycles != nil {
+				payments = fmt.Sprintf("first %d payments", *cycles)
+			}
+			rateLabel = "Your " + payments
+			m.say("Your discounted rate of "+rate+per+" for your "+payments+atCheckout,
+				"After them, the regular price of "+regular+per+" applies.")
+		default:
+			rateLabel = "Your first payment"
+			m.say("Your discounted first payment of "+rate+atCheckout,
+				"After it, the regular price of "+regular+per+" applies.")
+		}
 		m.field("product_name", "Plan", product)
 		m.field("ends_at", "Access ends", endsAt)
 		if earlierOfferDeadline {
 			m.field("discount_expires_at", "Offer expires", claimBy)
 		}
-		m.field("amount", "Your rate", amount(d.Amount))
-		m.field("old_amount", "Regular price", amount(d.OldAmount))
+		m.field("amount", rateLabel, rate)
+		m.field("old_amount", "Regular price", regular)
 		m.field("billing_interval", "Billing interval", interval)
 	} else {
 		m.say("Subscribe" + with(" before ", endsAt) + " to keep uninterrupted access.")
