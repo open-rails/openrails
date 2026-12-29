@@ -23,6 +23,41 @@ func RenewalSourceID(key string, customer uuid.UUID) string {
 	return renewalSourcePrefix + key + ":" + customer.String()
 }
 
+// ImportedPurchasePrefix starts the source id of the free grant a purchase
+// declared in a billing book lands as (billingimport).
+const ImportedPurchasePrefix = "import:purchase:"
+
+// importedPurchase reports whether the free grant g is a purchase a billing
+// book declared, or what a paid pass moved of one (moved:<the grant it was
+// split off>): the customer paid for it.
+func importedPurchase(ctx context.Context, q *gen.Queries, g gen.BillingProductAccess) (bool, error) {
+	for models.DerefStr(g.GrantReason) == string(models.GrantReasonImport) {
+		if strings.HasPrefix(g.SourceID, ImportedPurchasePrefix) {
+			return true, nil
+		}
+		source, moved := strings.CutPrefix(g.SourceID, movedSourcePrefix)
+		if !moved {
+			return false, nil
+		}
+		id, err := billing.ParseEntitlementGrantID(source)
+		if err != nil {
+			return false, nil // a host's own key
+		}
+		earlier, err := q.GetProductAccessRecord(ctx, gen.GetProductAccessRecordParams{MerchantID: g.MerchantID, ID: id.UUID()})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		if !earlier.StartsAt.Before(g.StartsAt) {
+			return false, nil
+		}
+		g = earlier
+	}
+	return false, nil
+}
+
 // RenewalStanding is what a customer holds of a product, as a renewal wave
 // asks about it.
 type RenewalStanding struct {
@@ -52,6 +87,11 @@ func LoadRenewalStanding(ctx context.Context, q *gen.Queries, customer uuid.UUID
 	}
 	for _, g := range rows {
 		st.Staff = st.Staff || models.DerefStr(g.GrantReason) == string(models.GrantReasonStaff)
+		if !st.Paid {
+			if st.Paid, err = importedPurchase(ctx, q, g); err != nil {
+				return st, err
+			}
+		}
 		if g.ProductID == product.ID {
 			st.Grants = append(st.Grants, g)
 		}
@@ -81,7 +121,7 @@ func (st RenewalStanding) CoveredUntil(now time.Time) (*time.Time, bool) {
 // pass moved of one.
 func renewalGrace(g gen.BillingProductAccess) bool {
 	return models.DerefStr(g.GrantReason) == string(models.GrantReasonMigration) &&
-		(strings.HasPrefix(g.SourceID, renewalSourcePrefix) || strings.HasPrefix(g.SourceID, "moved:"))
+		(strings.HasPrefix(g.SourceID, renewalSourcePrefix) || strings.HasPrefix(g.SourceID, movedSourcePrefix))
 }
 
 // RenewalPlan is what a wave does to one customer's access to a product.

@@ -1262,22 +1262,7 @@ live_tail AS (
            eg.product_id,
            bool_and(pa.ends_at IS NOT NULL) AS all_finite,
            bool_or(COALESCE(pa.grant_reason, '') = 'staff') AS has_staff,
-           bool_or(pa.source_type = 'purchase' OR
-             -- fragment:begin imported_purchase
-             (pa.source_type = 'grant' AND pa.grant_reason = 'import' AND EXISTS (
-                 WITH RECURSIVE origin(source_id) AS (
-                     SELECT pa.source_id
-                     UNION
-                     SELECT earlier.source_id
-                     FROM origin
-                     JOIN billing.product_access earlier
-                       ON earlier.merchant_id = pa.merchant_id AND earlier.customer_id = pa.customer_id
-                      AND origin.source_id = 'moved:eg_' || earlier.id::text
-                 )
-                 SELECT 1 FROM origin WHERE starts_with(origin.source_id, 'import:purchase:')
-             ))
-             -- fragment:end imported_purchase
-           ) AS has_purchase,
+           bool_or(pa.source_type = 'purchase' OR pa.grant_reason = 'import' AND starts_with(pa.source_id, $7::text)) AS has_purchase,
            max(pa.ends_at)::timestamptz AS ends_at
     FROM expiring_grants eg
     JOIN billing.product_access pa
@@ -1345,12 +1330,13 @@ LIMIT $5::int
 `
 
 type ListUpcomingAccessRenewalRemindersParams struct {
-	MerchantID     uuid.UUID
-	Now            time.Time
-	ReminderBefore time.Time
-	CreatedBefore  time.Time
-	RowLimit       int32
-	CustomerID     *uuid.UUID
+	MerchantID             uuid.UUID
+	Now                    time.Time
+	ReminderBefore         time.Time
+	CreatedBefore          time.Time
+	RowLimit               int32
+	CustomerID             *uuid.UUID
+	ImportedPurchasePrefix string
 }
 
 type ListUpcomingAccessRenewalRemindersRow struct {
@@ -1375,6 +1361,7 @@ func (q *Queries) ListUpcomingAccessRenewalReminders(ctx context.Context, arg Li
 		arg.CreatedBefore,
 		arg.RowLimit,
 		arg.CustomerID,
+		arg.ImportedPurchasePrefix,
 	)
 	if err != nil {
 		return nil, err

@@ -370,12 +370,13 @@ func (p *notifyPass) Run(ctx context.Context, scope Scope) ([]ConvergeFinding, e
 		})
 	}
 	reminders, err := q.ListUpcomingAccessRenewalReminders(ctx, gen.ListUpcomingAccessRenewalRemindersParams{
-		MerchantID:     scope.Merchant.UUID(),
-		CustomerID:     scope.Customer,
-		Now:            now,
-		ReminderBefore: now.Add(subscriptions.AccessRenewalReminderLead),
-		CreatedBefore:  now.Add(-subscriptions.AccessRenewalReminderMinAge),
-		RowLimit:       convergeScanCap,
+		MerchantID:             scope.Merchant.UUID(),
+		CustomerID:             scope.Customer,
+		Now:                    now,
+		ReminderBefore:         now.Add(subscriptions.AccessRenewalReminderLead),
+		CreatedBefore:          now.Add(-subscriptions.AccessRenewalReminderMinAge),
+		RowLimit:               convergeScanCap,
+		ImportedPurchasePrefix: entitlements.ImportedPurchasePrefix,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("notify: scan upcoming access renewal reminders: %w", err)

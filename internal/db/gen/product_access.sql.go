@@ -365,22 +365,7 @@ SELECT (
                OR ($4::text IS NOT NULL
                    AND p.tier_group = $4::text))
           AND (pa.ends_at IS NULL OR pa.ends_at > $5::timestamptz)
-          AND (pa.source_type = 'purchase' OR
-            -- fragment:begin imported_purchase
-            (pa.source_type = 'grant' AND pa.grant_reason = 'import' AND EXISTS (
-                WITH RECURSIVE origin(source_id) AS (
-                    SELECT pa.source_id
-                    UNION
-                    SELECT earlier.source_id
-                    FROM origin
-                    JOIN billing.product_access earlier
-                      ON earlier.merchant_id = pa.merchant_id AND earlier.customer_id = pa.customer_id
-                     AND origin.source_id = 'moved:eg_' || earlier.id::text
-                )
-                SELECT 1 FROM origin WHERE starts_with(origin.source_id, 'import:purchase:')
-            ))
-            -- fragment:end imported_purchase
-          )
+          AND pa.source_type = 'purchase'
     )
 )::boolean
 `
@@ -395,8 +380,8 @@ type CustomerHasLivePaidProductOwnershipParams struct {
 
 // Whether the customer paid for product_id, or another product of tier_group,
 // and still holds it: a live or unexpired subscription (primary or a live
-// item), a purchase window, or a purchase a billing book declared. Other free
-// grants and book_history rows do not count.
+// item) or a purchase window. Free grants, a book's purchases among them
+// (entitlements.importedPurchase), and book_history rows do not count.
 func (q *Queries) CustomerHasLivePaidProductOwnership(ctx context.Context, arg CustomerHasLivePaidProductOwnershipParams) (bool, error) {
 	row := q.db.QueryRow(ctx, customerHasLivePaidProductOwnership,
 		arg.MerchantID,
