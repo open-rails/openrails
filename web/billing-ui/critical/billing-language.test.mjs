@@ -889,19 +889,14 @@ describe("@openrails/billing-ui built-in language & lazy locale loading", () => 
       assert.equal(isBillingNotification(item), true)
       assert.equal(billingNotificationAction(item), "resubscribe")
 
-      const mounted = await mount(
+      const html = renderToStaticMarkup(
         React.createElement(BillingNotification, {
           item,
           actions: { resubscribe: "/plans" },
         })
       )
-      try {
-        assert.ok(mounted.container.textContent.includes(title))
-        const link = mounted.container.querySelector("a")
-        assert.equal(link?.getAttribute("href"), "/plans")
-      } finally {
-        await mounted.unmount()
-      }
+      assert.ok(html.includes(title))
+      assert.ok(html.includes('href="/plans"'))
     }
   })
 

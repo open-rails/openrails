@@ -77,7 +77,7 @@ func TestValidateRenewalDiscountAndNoticeData(t *testing.T) {
 		d := gen.BillingDiscount{
 			ID: uuid.New(), Status: string(billing.DiscountStatusActive),
 			Kind: string(billing.DiscountKindFixed), Amount: &off, Currency: &cur,
-			Duration: string(billing.DiscountDurationForever),
+			Duration:            string(billing.DiscountDurationForever),
 			AppliesToProductIds: []uuid.UUID{prod.ID},
 		}
 		discounted, err := validateRenewalDiscount(d, prod, &price, activeIDs, now, "items[0].discount_id")
@@ -121,7 +121,7 @@ func TestValidateRenewalDiscountAndNoticeData(t *testing.T) {
 		wrongScope := gen.BillingDiscount{
 			ID: uuid.New(), Status: string(billing.DiscountStatusActive),
 			Kind: string(billing.DiscountKindFixed), Amount: &off, Currency: &cur,
-			Duration: string(billing.DiscountDurationForever),
+			Duration:            string(billing.DiscountDurationForever),
 			AppliesToProductIds: []uuid.UUID{otherProdID},
 		}
 		_, err := validateRenewalDiscount(wrongScope, prod, &price, activeIDs, now, "items[0].discount_id")
