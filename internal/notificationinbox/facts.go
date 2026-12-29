@@ -91,6 +91,65 @@ func Update(ctx context.Context, q *gen.Queries, customer uuid.UUID, kind string
 	return err
 }
 
+// AccessRenewal is an access-renewal notice, or its reminder, open for a
+// customer: its content and when that was told.
+type AccessRenewal struct {
+	Ref    notice.Ref
+	Data   models.NotificationData
+	ToldAt time.Time
+}
+
+// OpenAccessRenewals are the access-renewal notices and reminders open for
+// customer on products.
+func OpenAccessRenewals(ctx context.Context, q *gen.Queries, customer uuid.UUID, products ...uuid.UUID) ([]AccessRenewal, error) {
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var open []AccessRenewal
+	for _, product := range products {
+		for _, kind := range []string{notice.AccessRenewalRequired, notice.AccessRenewalReminder} {
+			rows, err := q.ListNoticeChanges(ctx, gen.ListNoticeChangesParams{MerchantID: mid.UUID(), CustomerID: customer, Kind: kind, Subject: billing.ProductID(product).String()})
+			if err != nil {
+				return nil, err
+			}
+			seen := map[string]bool{}
+			for _, row := range rows {
+				var data models.NotificationData
+				if err := json.Unmarshal(row.Data, &data); err != nil {
+					return nil, fmt.Errorf("notice history %s: %w", row.ID, err)
+				}
+				c, ok := notice.Of(row.EventType, data, row.ID)
+				if !ok || !c.Ongoing() || seen[c.Key] {
+					continue
+				}
+				seen[c.Key] = true
+				if !c.Withdrawn {
+					open = append(open, AccessRenewal{Ref: notice.AccessRenewal(product, kind, *data.EndedAt), Data: data, ToldAt: row.OccurredAt})
+				}
+			}
+		}
+	}
+	return open, nil
+}
+
+// Shows reports whether the notice already shows data.
+func (a AccessRenewal) Shows(data models.NotificationData) bool { return sameContent(a.Data, data) }
+
+// ResolveAccessRenewal resolves the access-renewal notices and reminders open
+// for customer on products.
+func ResolveAccessRenewal(ctx context.Context, q *gen.Queries, customer uuid.UUID, at time.Time, products ...uuid.UUID) error {
+	open, err := OpenAccessRenewals(ctx, q, customer, products...)
+	if err != nil {
+		return err
+	}
+	refs := make([]notice.Ref, len(open))
+	for i, a := range open {
+		refs[i] = a.Ref
+	}
+	return Resolve(ctx, q, customer, at, refs...)
+}
+
 // Open reports whether the customer's notice is shown: the latest fact that
 // changed it published it.
 func Open(ctx context.Context, q *gen.Queries, customer uuid.UUID, ref notice.Ref) (bool, error) {

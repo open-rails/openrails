@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -16,6 +17,8 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
 )
+
+const maxImportGrantNote = 1000
 
 // grants lands each comp by its source id, from its start (else the book's
 // as_of, or the held comp's start when re-declared live without one) to its
@@ -88,6 +91,13 @@ func (l *landing) grants(ctx context.Context) error {
 			l.blocked(recordGrant, g.SourceID, billing.ImportReasonSourceMoved, "a comp's source_id cannot change its customer or product")
 			continue
 		}
+		var note *string
+		if trimmed := strings.TrimSpace(g.Note); trimmed != "" {
+			if utf8.RuneCountInString(trimmed) > maxImportGrantNote {
+				return fmt.Errorf("%w: admin_grants[%d]: note must be at most %d characters", ErrInvalidDeclaredInput, i, maxImportGrantNote)
+			}
+			note = &trimmed
+		}
 		window := compWindow{start: l.book.AsOf.UTC().Truncate(time.Microsecond)}
 		switch {
 		case !g.StartsAt.IsZero():
@@ -108,7 +118,7 @@ func (l *landing) grants(ctx context.Context) error {
 			l.res.Skipped = append(l.res.Skipped, g.SourceID)
 			continue
 		case held == nil:
-			granted, _, err := access.GrantProduct(ctx, g.Customer.UUID(), g.Product.UUID(), window.key(g.SourceID), start, end, "import", models.GrantReasonImport, nil)
+			granted, _, err := access.GrantProduct(ctx, g.Customer.UUID(), g.Product.UUID(), window.key(g.SourceID), start, end, "import", models.GrantReasonImport, note)
 			if err != nil {
 				return fmt.Errorf("grant comp %s: %w", g.SourceID, err)
 			}
@@ -117,6 +127,18 @@ func (l *landing) grants(ctx context.Context) error {
 			continue
 		case !heldEnded && window.same(heldWindow):
 			o.object = held.ID
+			if !endOnly && !sameStringPtr(note, held.Note) {
+				if err := l.q.UpdateProductAccessNote(ctx, gen.UpdateProductAccessNoteParams{
+					MerchantID: l.merchant,
+					ID:         held.ID,
+					Note:       note,
+					Now:        l.now,
+				}); err != nil {
+					return fmt.Errorf("update comp note %s: %w", g.SourceID, err)
+				}
+				l.updated(o)
+				continue
+			}
 			l.skipped(o)
 			continue
 		}
@@ -142,8 +164,12 @@ func (l *landing) grants(ctx context.Context) error {
 		}
 		// The comp's next grant: its key is the comp's own, never one an
 		// earlier grant holds.
+		nextNote := note
+		if endOnly && nextNote == nil {
+			nextNote = held.Note
+		}
 		window.n = heldWindow.n + 1
-		granted, _, err := access.GrantProduct(ctx, g.Customer.UUID(), g.Product.UUID(), window.key(g.SourceID), from, end, "import", models.GrantReasonImport, nil)
+		granted, _, err := access.GrantProduct(ctx, g.Customer.UUID(), g.Product.UUID(), window.key(g.SourceID), from, end, "import", models.GrantReasonImport, nextNote)
 		if err != nil {
 			return fmt.Errorf("grant comp %s: %w", g.SourceID, err)
 		}
@@ -151,6 +177,13 @@ func (l *landing) grants(ctx context.Context) error {
 		l.updated(o)
 	}
 	return nil
+}
+
+func sameStringPtr(a, b *string) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
 }
 
 // compWindow is a comp's declared window, landed as its grant n (from 0).
@@ -221,7 +254,7 @@ func parseCompKey(source, key string) (compWindow, bool) {
 
 // grantKey keys a purchase line's grant.
 func grantKey(source string, product uuid.UUID) string {
-	return "import:purchase:" + sourceDigest(source) + ":" + product.String()
+	return entitlements.ImportedPurchasePrefix + sourceDigest(source) + ":" + product.String()
 }
 
 func derefUUID(id *uuid.UUID) uuid.UUID {

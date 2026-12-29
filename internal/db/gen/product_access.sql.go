@@ -321,6 +321,80 @@ func (q *Queries) CountUnpaidEngineRenewalInvoices(ctx context.Context, merchant
 	return count, err
 }
 
+const customerHasLivePaidProductOwnership = `-- name: CustomerHasLivePaidProductOwnership :one
+SELECT (
+    EXISTS (
+        SELECT 1
+        FROM billing.subscriptions s
+        LEFT JOIN billing.products sp ON sp.merchant_id = s.merchant_id AND sp.id = s.product_id
+        WHERE s.merchant_id = $1::uuid
+          AND s.customer_id = $2::uuid
+          AND s.deleted_at IS NULL
+          AND (s.product_id = $3::uuid
+               OR ($4::text IS NOT NULL
+                   AND COALESCE(s.tier_group, sp.tier_group) = $4::text))
+          AND (s.status <> 'ended'
+               OR s.current_period_ends_at > $5::timestamptz
+               OR s.deletion_scheduled_at IS NOT NULL)
+    )
+    OR EXISTS (
+        SELECT 1
+        FROM billing.subscription_items si
+        JOIN billing.subscriptions s ON s.merchant_id = si.merchant_id AND s.id = si.subscription_id
+        LEFT JOIN billing.products ip ON ip.merchant_id = si.merchant_id AND ip.id = si.product_id
+        WHERE si.merchant_id = $1::uuid
+          AND si.customer_id = $2::uuid
+          AND NOT si.is_primary AND si.removed_at IS NULL
+          AND s.deleted_at IS NULL
+          AND (si.product_id = $3::uuid
+               OR ($4::text IS NOT NULL
+                   AND COALESCE(si.tier_group, ip.tier_group) = $4::text))
+          AND (s.status <> 'ended'
+               OR s.current_period_ends_at > $5::timestamptz
+               OR s.deletion_scheduled_at IS NOT NULL)
+    )
+    OR EXISTS (
+        SELECT 1
+        FROM billing.product_access pa
+        JOIN billing.products p ON p.merchant_id = pa.merchant_id AND p.id = pa.product_id
+        WHERE pa.merchant_id = $1::uuid
+          AND pa.customer_id = $2::uuid
+          AND pa.revoked_at IS NULL
+          AND pa.deleted_at IS NULL
+          AND (pa.product_id = $3::uuid
+               OR ($4::text IS NOT NULL
+                   AND p.tier_group = $4::text))
+          AND (pa.ends_at IS NULL OR pa.ends_at > $5::timestamptz)
+          AND pa.source_type = 'purchase'
+    )
+)::boolean
+`
+
+type CustomerHasLivePaidProductOwnershipParams struct {
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+	ProductID  uuid.UUID
+	TierGroup  *string
+	Now        time.Time
+}
+
+// Whether the customer paid for product_id, or another product of tier_group,
+// and still holds it: a live or unexpired subscription (primary or a live
+// item) or a purchase window. Free grants, a book's purchases among them
+// (entitlements.importedPurchase), and book_history rows do not count.
+func (q *Queries) CustomerHasLivePaidProductOwnership(ctx context.Context, arg CustomerHasLivePaidProductOwnershipParams) (bool, error) {
+	row := q.db.QueryRow(ctx, customerHasLivePaidProductOwnership,
+		arg.MerchantID,
+		arg.CustomerID,
+		arg.ProductID,
+		arg.TierGroup,
+		arg.Now,
+	)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const endGrantWindowAt = `-- name: EndGrantWindowAt :many
 UPDATE billing.product_access pa SET
     ends_at = $1::timestamptz,
@@ -612,6 +686,59 @@ type GetProductAccessRecordParams struct {
 // A window as recorded, removed or not.
 func (q *Queries) GetProductAccessRecord(ctx context.Context, arg GetProductAccessRecordParams) (BillingProductAccess, error) {
 	row := q.db.QueryRow(ctx, getProductAccessRecord, arg.MerchantID, arg.ID)
+	var i BillingProductAccess
+	err := row.Scan(
+		&i.ID,
+		&i.MerchantID,
+		&i.CustomerID,
+		&i.ProductID,
+		&i.SourceType,
+		&i.SourceID,
+		&i.PaymentID,
+		&i.StartsAt,
+		&i.EndsAt,
+		&i.GrantedEndsAt,
+		&i.RequestedEndsAt,
+		&i.RevokedAt,
+		&i.RevokeReason,
+		&i.DeletedAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.Quantity,
+		&i.Actor,
+		&i.GrantReason,
+		&i.Note,
+	)
+	return i, err
+}
+
+const getRenewalGrant = `-- name: GetRenewalGrant :one
+SELECT id, merchant_id, customer_id, product_id, source_type, source_id, payment_id, starts_at, ends_at, granted_ends_at, requested_ends_at, revoked_at, revoke_reason, deleted_at, created_at, updated_at, quantity, actor, grant_reason, note FROM billing.product_access
+WHERE merchant_id = $1::uuid
+  AND customer_id = $2::uuid
+  AND product_id = $3::uuid
+  AND source_type = 'grant'
+  AND grant_reason = 'migration'
+  AND source_id = $4::text
+ORDER BY id DESC
+LIMIT 1
+`
+
+type GetRenewalGrantParams struct {
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+	ProductID  uuid.UUID
+	SourceID   string
+}
+
+// The grace a renewal wave granted under its source_id, removed or not.
+func (q *Queries) GetRenewalGrant(ctx context.Context, arg GetRenewalGrantParams) (BillingProductAccess, error) {
+	row := q.db.QueryRow(ctx, getRenewalGrant,
+		arg.MerchantID,
+		arg.CustomerID,
+		arg.ProductID,
+		arg.SourceID,
+	)
 	var i BillingProductAccess
 	err := row.Scan(
 		&i.ID,
@@ -1955,6 +2082,78 @@ func (q *Queries) ListProductAccessViews(ctx context.Context, arg ListProductAcc
 	return items, nil
 }
 
+const listUnexpiredGrantsForRenewal = `-- name: ListUnexpiredGrantsForRenewal :many
+SELECT id, merchant_id, customer_id, product_id, source_type, source_id, payment_id, starts_at, ends_at, granted_ends_at, requested_ends_at, revoked_at, revoke_reason, deleted_at, created_at, updated_at, quantity, actor, grant_reason, note FROM billing.product_access pa
+WHERE pa.merchant_id = $1::uuid
+  AND pa.customer_id = $2::uuid
+  AND pa.source_type = 'grant'
+  AND pa.revoked_at IS NULL
+  AND pa.deleted_at IS NULL
+  AND (pa.ends_at IS NULL OR pa.ends_at > $3::timestamptz)
+  AND (pa.product_id = $4::uuid
+       OR pa.product_id IN (SELECT p.id FROM billing.products p
+                            WHERE p.merchant_id = $1::uuid
+                              AND p.tier_group = $5::text))
+ORDER BY pa.starts_at ASC, pa.id ASC
+`
+
+type ListUnexpiredGrantsForRenewalParams struct {
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+	Now        time.Time
+	ProductID  uuid.UUID
+	TierGroup  *string
+}
+
+// A customer's free grants, unexpired at now, of one product or another of
+// its tier group, in start order.
+func (q *Queries) ListUnexpiredGrantsForRenewal(ctx context.Context, arg ListUnexpiredGrantsForRenewalParams) ([]BillingProductAccess, error) {
+	rows, err := q.db.Query(ctx, listUnexpiredGrantsForRenewal,
+		arg.MerchantID,
+		arg.CustomerID,
+		arg.Now,
+		arg.ProductID,
+		arg.TierGroup,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BillingProductAccess
+	for rows.Next() {
+		var i BillingProductAccess
+		if err := rows.Scan(
+			&i.ID,
+			&i.MerchantID,
+			&i.CustomerID,
+			&i.ProductID,
+			&i.SourceType,
+			&i.SourceID,
+			&i.PaymentID,
+			&i.StartsAt,
+			&i.EndsAt,
+			&i.GrantedEndsAt,
+			&i.RequestedEndsAt,
+			&i.RevokedAt,
+			&i.RevokeReason,
+			&i.DeletedAt,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.Quantity,
+			&i.Actor,
+			&i.GrantReason,
+			&i.Note,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listUngrantedGrantablePayments = `-- name: ListUngrantedGrantablePayments :many
 SELECT p.id, p.customer_id, p.amount, p.currency
 FROM billing.payments p
@@ -2426,6 +2625,33 @@ func (q *Queries) SoftDeleteProductAccessByID(ctx context.Context, arg SoftDelet
 		return nil, err
 	}
 	return items, nil
+}
+
+const updateProductAccessNote = `-- name: UpdateProductAccessNote :exec
+UPDATE billing.product_access
+SET note = $1::text,
+    updated_at = $2::timestamptz
+WHERE merchant_id = $3::uuid
+  AND id = $4::uuid
+  AND source_type = 'grant'
+`
+
+type UpdateProductAccessNoteParams struct {
+	Note       *string
+	Now        time.Time
+	MerchantID uuid.UUID
+	ID         uuid.UUID
+}
+
+// Updates the optional audit note on a free grant window in place.
+func (q *Queries) UpdateProductAccessNote(ctx context.Context, arg UpdateProductAccessNoteParams) error {
+	_, err := q.db.Exec(ctx, updateProductAccessNote,
+		arg.Note,
+		arg.Now,
+		arg.MerchantID,
+		arg.ID,
+	)
+	return err
 }
 
 const updateProjectedProductAccess = `-- name: UpdateProjectedProductAccess :exec

@@ -47,6 +47,21 @@ func (g Entitlements) Grant(ctx context.Context, grants []billing.CreateEntitlem
 	return out.Items, err
 }
 
+// RequestRenewal asks up to billing.MaxBatchItems customers who hold
+// params.ProductID free to subscribe: their access ends at each item's
+// GraceEndsAt (defaulting to params.GraceEndsAt), at least
+// billing.MinAccessRenewalGrace ahead, optionally with a discount attached, and
+// they are told by an access_renewal_required notice and a reminder 48 hours
+// before. Customers who paid, hold a staff grant or hold no free access are
+// skipped, and a later deadline an earlier request promised is kept
+// (billing.AccessRenewalOutcome). DryRun previews the same answer, CutGrants
+// included. Pass WithIdempotencyKey (required unless DryRun) so retries replay
+// safely.
+func (g Entitlements) RequestRenewal(ctx context.Context, params billing.RequestAccessRenewalParams, opts ...CallOption) (*billing.RequestAccessRenewalResult, error) {
+	key := resolveCallOptions(opts).idempotencyKey
+	return call[*billing.RequestAccessRenewalResult](ctx, g.c, "POST /v1/entitlement-grants/request-renewal", nil, key, params)
+}
+
 // Revoke ends a grant; one not yet started is removed. Again changes nothing.
 func (g Entitlements) Revoke(ctx context.Context, id billing.EntitlementGrantID, params billing.RevokeEntitlementGrantParams) (*billing.DeleteResult, error) {
 	return call[*billing.DeleteResult](ctx, g.c, "POST /v1/entitlement-grants/{id}/revoke", []string{id.String()}, "", params)

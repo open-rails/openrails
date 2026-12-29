@@ -204,6 +204,8 @@ type DeclaredAdminGrant struct {
 	SourceID string     `json:"source_id"`
 	StartsAt time.Time  `json:"starts_at,omitzero"`
 	EndsAt   *time.Time `json:"ends_at,omitempty"`
+	// Note is optional audit text stored on the free grant.
+	Note string `json:"note,omitempty"`
 }
 
 // DeclaredPurchase is a one-off sale: the access each of its lines grants

@@ -34,13 +34,15 @@ WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND id = sqlc.arg(id)::text
 
 -- name: ListNoticeChanges :many
 -- A customer's facts that may change one notice, newest first: facts of its
--- kind and its updates and resolutions, naming its subscription or invoice
--- (by public id). The caller maps each to the notice it changes.
-SELECT id, event_type, data FROM billing.eventlog_events
+-- kind and its updates and resolutions, naming its subscription, invoice,
+-- or product (by public id). The caller maps each to the notice it changes.
+SELECT id, event_type, occurred_at, data FROM billing.eventlog_events
 WHERE merchant_id = sqlc.arg(merchant_id)::uuid AND subject_id = sqlc.arg(customer_id)::uuid::text
   AND source = 'notification' AND subject_type = 'customer' AND erased_at IS NULL
   AND (event_type = sqlc.arg(kind)::text OR (event_type IN ('notice_updated', 'notice_resolved') AND data->>'notice_kind' = sqlc.arg(kind)::text))
-  AND (data->>'subscription_id' = sqlc.arg(subject)::text OR data->>'invoice_id' = sqlc.arg(subject)::text)
+  AND (data->>'subscription_id' = sqlc.arg(subject)::text
+       OR data->>'invoice_id' = sqlc.arg(subject)::text
+       OR data->>'product_id' = sqlc.arg(subject)::text)
 ORDER BY position DESC
 LIMIT 20;
 
@@ -336,3 +338,98 @@ WHERE current.merchant_id = sqlc.arg(merchant_id)::uuid AND current.customer_id 
     )
   )
 ORDER BY prior.id;
+
+-- name: ListOpenAccessRenewalNotices :many
+-- The access_renewal_required notices open for any of these customers, each
+-- with its product (by public id) and the deadline it shows.
+SELECT latest.subject_id::uuid AS customer_id, latest.product_id::text AS product_id, latest.ended_at::timestamptz AS ends_at
+FROM (
+    SELECT DISTINCT ON (e.subject_id, e.data->>'product_id')
+           e.subject_id, e.event_type, e.data->>'product_id' AS product_id, e.data->>'ended_at' AS ended_at
+    FROM billing.eventlog_events e
+    WHERE e.merchant_id = sqlc.arg(merchant_id)::uuid
+      AND e.subject_id = ANY(sqlc.arg(customer_ids)::text[])
+      AND e.source = 'notification' AND e.subject_type = 'customer' AND e.erased_at IS NULL
+      AND (e.event_type = 'access_renewal_required'
+           OR (e.event_type = 'notice_resolved' AND e.data->>'notice_kind' = 'access_renewal_required'))
+      AND e.data->>'product_id' IS NOT NULL
+    ORDER BY e.subject_id, e.data->>'product_id', e.position DESC
+) latest
+WHERE latest.event_type = 'access_renewal_required' AND latest.ended_at IS NOT NULL
+ORDER BY latest.subject_id, latest.product_id;
+
+-- name: ListSubscriptionRenewalNoticeProducts :many
+-- Product IDs covered by subscription_id (its primary product and live
+-- non-removed items) plus any sibling products sharing the same tier_group.
+WITH covered AS (
+    SELECT s.product_id, s.tier_group
+    FROM billing.subscriptions s
+    WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
+      AND s.id = sqlc.arg(subscription_id)::uuid
+      AND s.deleted_at IS NULL
+    UNION
+    SELECT si.product_id, si.tier_group
+    FROM billing.subscription_items si
+    WHERE si.merchant_id = sqlc.arg(merchant_id)::uuid
+      AND si.subscription_id = sqlc.arg(subscription_id)::uuid
+      AND si.removed_at IS NULL
+),
+groups AS (
+    SELECT DISTINCT p.tier_group
+    FROM billing.products p
+    WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid
+      AND p.id IN (SELECT product_id FROM covered)
+      AND p.tier_group IS NOT NULL
+    UNION
+    SELECT DISTINCT c.tier_group
+    FROM covered c
+    WHERE c.tier_group IS NOT NULL
+)
+SELECT DISTINCT p.id
+FROM billing.products p
+WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid
+  AND (p.id IN (SELECT product_id FROM covered)
+       OR (p.tier_group IS NOT NULL AND p.tier_group IN (SELECT tier_group FROM groups)))
+ORDER BY p.id;
+
+-- name: ListPurchaseRenewalNoticeProducts :many
+-- Product IDs covered by a one-off purchase (from invoice_lines, live
+-- purchase product_access rows for payment_id, or explicit product_id) plus
+-- sibling products sharing the same tier_group.
+WITH covered AS (
+    SELECT l.product_id
+    FROM billing.invoice_lines l
+    WHERE sqlc.narg(invoice_id)::uuid IS NOT NULL
+      AND l.merchant_id = sqlc.arg(merchant_id)::uuid
+      AND l.invoice_id = sqlc.narg(invoice_id)::uuid
+      AND l.product_id IS NOT NULL
+      AND l.source IS NULL
+      AND l.amount >= 0
+    UNION
+    SELECT pa.product_id
+    FROM billing.product_access pa
+    WHERE sqlc.narg(payment_id)::uuid IS NOT NULL
+      AND pa.merchant_id = sqlc.arg(merchant_id)::uuid
+      AND pa.customer_id = sqlc.arg(customer_id)::uuid
+      AND pa.source_type = 'purchase'
+      AND pa.revoked_at IS NULL
+      AND pa.deleted_at IS NULL
+      AND (pa.payment_id = sqlc.narg(payment_id)::uuid
+           OR pa.source_id = sqlc.narg(payment_id)::uuid::text)
+    UNION
+    SELECT sqlc.narg(product_id)::uuid AS product_id
+    WHERE sqlc.narg(product_id)::uuid IS NOT NULL
+),
+groups AS (
+    SELECT DISTINCT p.tier_group
+    FROM billing.products p
+    WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid
+      AND p.id IN (SELECT product_id FROM covered)
+      AND p.tier_group IS NOT NULL
+)
+SELECT DISTINCT p.id
+FROM billing.products p
+WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid
+  AND (p.id IN (SELECT product_id FROM covered)
+       OR (p.tier_group IS NOT NULL AND p.tier_group IN (SELECT tier_group FROM groups)))
+ORDER BY p.id;

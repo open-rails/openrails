@@ -1042,3 +1042,92 @@ WHERE o.merchant_id = sqlc.arg(merchant_id)::uuid
         AND adj.status = 'paid' AND adj.subscription_id = o.subscription_id
         AND adj.period_starts_at = o.period_starts_at
   );
+
+-- name: CustomerHasLivePaidProductOwnership :one
+-- Whether the customer paid for product_id, or another product of tier_group,
+-- and still holds it: a live or unexpired subscription (primary or a live
+-- item) or a purchase window. Free grants, a book's purchases among them
+-- (entitlements.importedPurchase), and book_history rows do not count.
+SELECT (
+    EXISTS (
+        SELECT 1
+        FROM billing.subscriptions s
+        LEFT JOIN billing.products sp ON sp.merchant_id = s.merchant_id AND sp.id = s.product_id
+        WHERE s.merchant_id = sqlc.arg(merchant_id)::uuid
+          AND s.customer_id = sqlc.arg(customer_id)::uuid
+          AND s.deleted_at IS NULL
+          AND (s.product_id = sqlc.arg(product_id)::uuid
+               OR (sqlc.narg(tier_group)::text IS NOT NULL
+                   AND COALESCE(s.tier_group, sp.tier_group) = sqlc.narg(tier_group)::text))
+          AND (s.status <> 'ended'
+               OR s.current_period_ends_at > sqlc.arg(now)::timestamptz
+               OR s.deletion_scheduled_at IS NOT NULL)
+    )
+    OR EXISTS (
+        SELECT 1
+        FROM billing.subscription_items si
+        JOIN billing.subscriptions s ON s.merchant_id = si.merchant_id AND s.id = si.subscription_id
+        LEFT JOIN billing.products ip ON ip.merchant_id = si.merchant_id AND ip.id = si.product_id
+        WHERE si.merchant_id = sqlc.arg(merchant_id)::uuid
+          AND si.customer_id = sqlc.arg(customer_id)::uuid
+          AND NOT si.is_primary AND si.removed_at IS NULL
+          AND s.deleted_at IS NULL
+          AND (si.product_id = sqlc.arg(product_id)::uuid
+               OR (sqlc.narg(tier_group)::text IS NOT NULL
+                   AND COALESCE(si.tier_group, ip.tier_group) = sqlc.narg(tier_group)::text))
+          AND (s.status <> 'ended'
+               OR s.current_period_ends_at > sqlc.arg(now)::timestamptz
+               OR s.deletion_scheduled_at IS NOT NULL)
+    )
+    OR EXISTS (
+        SELECT 1
+        FROM billing.product_access pa
+        JOIN billing.products p ON p.merchant_id = pa.merchant_id AND p.id = pa.product_id
+        WHERE pa.merchant_id = sqlc.arg(merchant_id)::uuid
+          AND pa.customer_id = sqlc.arg(customer_id)::uuid
+          AND pa.revoked_at IS NULL
+          AND pa.deleted_at IS NULL
+          AND (pa.product_id = sqlc.arg(product_id)::uuid
+               OR (sqlc.narg(tier_group)::text IS NOT NULL
+                   AND p.tier_group = sqlc.narg(tier_group)::text))
+          AND (pa.ends_at IS NULL OR pa.ends_at > sqlc.arg(now)::timestamptz)
+          AND pa.source_type = 'purchase'
+    )
+)::boolean;
+
+-- name: ListUnexpiredGrantsForRenewal :many
+-- A customer's free grants, unexpired at now, of one product or another of
+-- its tier group, in start order.
+SELECT * FROM billing.product_access pa
+WHERE pa.merchant_id = sqlc.arg(merchant_id)::uuid
+  AND pa.customer_id = sqlc.arg(customer_id)::uuid
+  AND pa.source_type = 'grant'
+  AND pa.revoked_at IS NULL
+  AND pa.deleted_at IS NULL
+  AND (pa.ends_at IS NULL OR pa.ends_at > sqlc.arg(now)::timestamptz)
+  AND (pa.product_id = sqlc.arg(product_id)::uuid
+       OR pa.product_id IN (SELECT p.id FROM billing.products p
+                            WHERE p.merchant_id = sqlc.arg(merchant_id)::uuid
+                              AND p.tier_group = sqlc.narg(tier_group)::text))
+ORDER BY pa.starts_at ASC, pa.id ASC;
+
+-- name: GetRenewalGrant :one
+-- The grace a renewal wave granted under its source_id, removed or not.
+SELECT * FROM billing.product_access
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND customer_id = sqlc.arg(customer_id)::uuid
+  AND product_id = sqlc.arg(product_id)::uuid
+  AND source_type = 'grant'
+  AND grant_reason = 'migration'
+  AND source_id = sqlc.arg(source_id)::text
+ORDER BY id DESC
+LIMIT 1;
+
+-- name: UpdateProductAccessNote :exec
+-- Updates the optional audit note on a free grant window in place.
+UPDATE billing.product_access
+SET note = sqlc.narg(note)::text,
+    updated_at = sqlc.arg(now)::timestamptz
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND id = sqlc.arg(id)::uuid
+  AND source_type = 'grant';

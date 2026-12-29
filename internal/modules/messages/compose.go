@@ -109,6 +109,10 @@ func (d *draft) data(f fact, amount func(*int64) string, product, to string) {
 		{"quantity", quantity(n.Quantity)}, {"overdue_invoices", count(int64(n.OverdueInvoices))}, {"retries_left", retries},
 		{"reason", n.Reason}, {"retry_status", string(n.RetryStatus)}, {"recovery_action", string(n.RecoveryAction)},
 		{"collection_method", string(n.CollectionMethod)},
+		{"discount_id", id(n.DiscountID.IsZero(), n.DiscountID.String())},
+		{"discount_duration", string(n.DiscountDuration)},
+		{"discount_duration_cycles", quantity(n.DiscountDurationCycles)},
+		{"discount_expires_at", day(n.DiscountExpiresAt)},
 		{"voided", flag(n.Voided)}, {"access_ended", flag(n.AccessEnded)}, {"downgrade_applied", flag(n.DowngradeApplied)},
 	} {
 		if kv[1] != "" && !slices.ContainsFunc(d.fields, func(x message.Field) bool { return x.Key == kv[0] }) {
@@ -389,6 +393,10 @@ func compose(f fact) message.Message {
 			"Nothing else changes, and you don't need to do anything to keep your subscription.",
 			"If you'd rather not continue, you can cancel before then.")
 		m.act("Manage your subscription", billingURL)
+	case models.NotificationAccessRenewalRequired:
+		composeAccessRenewal(m, false, d, product, resubscribe, amount)
+	case models.NotificationAccessRenewalReminder:
+		composeAccessRenewal(m, true, d, product, resubscribe, amount)
 	}
 	if m.link == nil || m.link.URL != p.SupportURL {
 		m.say(with("Questions? ", p.SupportURL))
@@ -402,6 +410,72 @@ func compose(f fact) message.Message {
 		out.From = &message.Address{Name: p.DisplayName, Email: p.FromEmail}
 	}
 	return out
+}
+
+func composeAccessRenewal(m *draft, reminder bool, d models.NotificationData, product, resubscribe string, amount func(*int64) string) {
+	accessName := or(product, "membership")
+	endsAt := day(d.EndedAt)
+	interval := billingIntervalText(d.BillingIntervalMonths, d.BillingIntervalHours)
+	intervalUnit := billingIntervalUnit(d.BillingIntervalMonths, d.BillingIntervalHours)
+	if reminder {
+		if endsAt != "" {
+			m.title = "Final reminder: your " + accessName + " access ends on " + endsAt
+			m.say("This is a final reminder that your " + accessName + " access ends on " + endsAt + ".")
+		} else {
+			m.title = "Final reminder: renew your " + accessName + " access"
+			m.say("This is a final reminder that your " + accessName + " access requires renewal.")
+		}
+	} else {
+		m.title = "Action required: renew your " + accessName + " access"
+		if endsAt != "" {
+			m.say("Your " + accessName + " access ends on " + endsAt + ".")
+		} else {
+			m.say("Your " + accessName + " access requires renewal.")
+		}
+	}
+	if d.OldAmount != nil && d.Amount != nil && *d.OldAmount > *d.Amount && amount(d.Amount) != "" {
+		per := with(" per ", intervalUnit)
+		rate, regular := amount(d.Amount), amount(d.OldAmount)
+		claimBy := endsAt
+		earlierOfferDeadline := false
+		if discountEndsAt := day(d.DiscountExpiresAt); discountEndsAt != "" && (d.EndedAt == nil || d.DiscountExpiresAt.Before(*d.EndedAt)) {
+			claimBy = discountEndsAt
+			earlierOfferDeadline = discountEndsAt != endsAt
+		}
+		atCheckout := " applies automatically at checkout" + with(" when you subscribe before ", claimBy) + "."
+		rateLabel := "Your rate"
+		switch cycles := d.DiscountDurationCycles; {
+		case d.DiscountDuration == billing.DiscountDurationForever:
+			m.say("Your grandfathered rate of " + rate + per + " (regularly " + regular + ")" + atCheckout)
+		case d.DiscountDuration == billing.DiscountDurationRepeating && (cycles == nil || *cycles > 1):
+			payments := "first payments"
+			if cycles != nil {
+				payments = fmt.Sprintf("first %d payments", *cycles)
+			}
+			rateLabel = "Your " + payments
+			m.say("Your discounted rate of "+rate+per+" for your "+payments+atCheckout,
+				"After them, the regular price of "+regular+per+" applies.")
+		default:
+			rateLabel = "Your first payment"
+			m.say("Your discounted first payment of "+rate+atCheckout,
+				"After it, the regular price of "+regular+per+" applies.")
+		}
+		m.field("product_name", "Plan", product)
+		m.field("ends_at", "Access ends", endsAt)
+		if earlierOfferDeadline {
+			m.field("discount_expires_at", "Offer expires", claimBy)
+		}
+		m.field("amount", rateLabel, rate)
+		m.field("old_amount", "Regular price", regular)
+		m.field("billing_interval", "Billing interval", interval)
+	} else {
+		m.say("Subscribe" + with(" before ", endsAt) + " to keep uninterrupted access.")
+		m.field("product_name", "Plan", product)
+		m.field("ends_at", "Access ends", endsAt)
+		m.field("amount", "Price", amount(d.Amount))
+		m.field("billing_interval", "Billing interval", interval)
+	}
+	m.act("Renew membership", resubscribe)
 }
 
 func day(t *time.Time) string {
@@ -450,6 +524,38 @@ func billingIntervalText(months, hours *int) string {
 			return fmt.Sprintf("Every %d days", *hours/24)
 		default:
 			return fmt.Sprintf("Every %d hours", *hours)
+		}
+	}
+	return ""
+}
+
+func billingIntervalUnit(months, hours *int) string {
+	if months != nil && *months > 0 {
+		switch {
+		case *months == 1:
+			return "month"
+		case *months == 12:
+			return "year"
+		case *months%12 == 0:
+			return fmt.Sprintf("%d years", *months/12)
+		default:
+			return fmt.Sprintf("%d months", *months)
+		}
+	}
+	if hours != nil && *hours > 0 {
+		switch {
+		case *hours == 24:
+			return "day"
+		case *hours == 7*24:
+			return "week"
+		case *hours == 365*24:
+			return "year"
+		case *hours%24 == 0:
+			return fmt.Sprintf("%d days", *hours/24)
+		case *hours == 1:
+			return "hour"
+		default:
+			return fmt.Sprintf("%d hours", *hours)
 		}
 	}
 	return ""

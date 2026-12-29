@@ -17,6 +17,7 @@ import (
 	"github.com/open-rails/openrails/internal/incidents"
 	"github.com/open-rails/openrails/internal/invariants"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/subscriptions"
 	"github.com/open-rails/openrails/internal/reconcile"
 	"github.com/open-rails/openrails/internal/reconcile/converge"
 	"github.com/open-rails/openrails/internal/shared/apperr"
@@ -69,7 +70,8 @@ func (w MerchantHealthWorker) Work(ctx context.Context, _ *river.Job[MerchantHea
 	for {
 		page, err := w.DB.GenDirectory().ListHealthMerchants(ctx, gen.ListHealthMerchantsParams{
 			AfterMerchantID: after, ActiveSince: now.Add(-healthActiveWindow), Types: healthTypes,
-			HeldBefore: now.Add(-heldAllowanceMin), StuckBefore: now.Add(-stuckAgeMin), LapsedSince: now.Add(-healthActiveWindow), Now: now,
+			HeldBefore: now.Add(-heldAllowanceMin), StuckBefore: now.Add(-stuckAgeMin), LapsedSince: now.Add(-healthActiveWindow),
+			RenewalReminderBefore: now.Add(subscriptions.AccessRenewalReminderLead), Now: now,
 			MerchantLimit: healthMerchantPage,
 		})
 		if err != nil {

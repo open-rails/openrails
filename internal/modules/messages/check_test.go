@@ -48,7 +48,7 @@ func TestEnabled(t *testing.T) {
 	}}
 	for kind, want := range map[string]bool{
 		"one_off_purchase_completed": false, "subscription_renewed": true, "refund_completed": true,
-		"subscription_canceled": true, "usage_charged": false, "not_a_type": false,
+		"subscription_canceled": true, "access_renewal_required": true, "access_renewal_reminder": true, "usage_charged": false, "not_a_type": false,
 	} {
 		if got := Enabled(s, kind, models.NotificationData{}); got != want {
 			t.Errorf("%s: %v", kind, got)

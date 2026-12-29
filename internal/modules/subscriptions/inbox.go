@@ -5,6 +5,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/open-rails/openrails/billing"
@@ -29,9 +30,15 @@ const (
 // notices of the customer's subscriptions to it whose access is live again
 // on the business clock, which places access: a new subscription's older
 // ones, and a renewal's own and older ones when an access end of its product
-// was recorded since its period began. Selected from billing rows and facts,
-// never the inbox.
+// was recorded since its period began. It also resolves open access-renewal
+// notices (access_renewal_required and access_renewal_reminder) across the
+// restored products (including live add-on items, one-off purchases, and
+// sibling products sharing the same tier_group). Selected from billing rows
+// and facts, never the inbox.
 func resolveRestored(ctx context.Context, d *db.DB, n *models.NotificationEvent) error {
+	if n.EventType == models.NotificationOneOffPurchaseCompleted {
+		return resolvePurchaseRenewalNotices(ctx, d, n)
+	}
 	renewal := n.EventType == models.NotificationSubscriptionRenewed
 	switch {
 	case n.Data.SubscriptionID.IsZero(), renewal && n.Data.PeriodStartsAt == nil:
@@ -52,11 +59,29 @@ func resolveRestored(ctx context.Context, d *db.DB, n *models.NotificationEvent)
 	if err != nil || sub.CustomerID != n.CustomerID || sub.Status != string(models.StatusActive) || sub.CancelAtPeriodEnd {
 		return err
 	}
+	productIDs, err := q.ListSubscriptionRenewalNoticeProducts(ctx, gen.ListSubscriptionRenewalNoticeProductsParams{
+		MerchantID:     mid.UUID(),
+		SubscriptionID: subscriptionID,
+	})
+	if err != nil {
+		return err
+	}
+	open, err := notificationinbox.OpenAccessRenewals(ctx, q, n.CustomerID, productIDs...)
+	if err != nil {
+		return err
+	}
+	var refs []notice.Ref
+	for _, renewal := range open {
+		refs = append(refs, renewal.Ref)
+	}
 	if renewal {
 		lapsed, err := q.SubscriptionEndedNotificationExistsSince(ctx, gen.SubscriptionEndedNotificationExistsSinceParams{MerchantID: mid.UUID(), CustomerID: n.CustomerID,
 			ProductID: billing.ProductID(sub.ProductID).String(), Since: *n.Data.PeriodStartsAt})
-		if err != nil || !lapsed {
+		if err != nil {
 			return err
+		}
+		if !lapsed {
+			return notificationinbox.Resolve(ctx, q, n.CustomerID, n.CreatedAt, refs...)
 		}
 	}
 	policy, err := entitlements.LoadDunningAccessPolicy(ctx, d)
@@ -74,13 +99,47 @@ func resolveRestored(ctx context.Context, d *db.DB, n *models.NotificationEvent)
 	if err != nil {
 		return err
 	}
-	refs := make([]notice.Ref, 0, len(ids))
 	for _, id := range ids {
 		if id != subscriptionID || renewal {
 			refs = append(refs, notice.Subscription(id, noticeEnded))
 		}
 	}
 	return notificationinbox.Resolve(ctx, q, n.CustomerID, n.CreatedAt, refs...)
+}
+
+func resolvePurchaseRenewalNotices(ctx context.Context, d *db.DB, n *models.NotificationEvent) error {
+	var invoiceID, paymentID, productID *uuid.UUID
+	if !n.Data.InvoiceID.IsZero() {
+		id := n.Data.InvoiceID.UUID()
+		invoiceID = &id
+	}
+	if !n.Data.PaymentID.IsZero() {
+		id := n.Data.PaymentID.UUID()
+		paymentID = &id
+	}
+	if !n.Data.ProductID.IsZero() {
+		id := n.Data.ProductID.UUID()
+		productID = &id
+	}
+	if invoiceID == nil && paymentID == nil && productID == nil {
+		return nil
+	}
+	mid, err := merchant.Require(ctx)
+	if err != nil {
+		return err
+	}
+	q := d.Gen(ctx)
+	productIDs, err := q.ListPurchaseRenewalNoticeProducts(ctx, gen.ListPurchaseRenewalNoticeProductsParams{
+		MerchantID: mid.UUID(),
+		CustomerID: n.CustomerID,
+		InvoiceID:  invoiceID,
+		PaymentID:  paymentID,
+		ProductID:  productID,
+	})
+	if err != nil {
+		return err
+	}
+	return notificationinbox.ResolveAccessRenewal(ctx, q, n.CustomerID, n.CreatedAt, productIDs...)
 }
 
 func inDunningStatus(s models.SubscriptionStatus) bool {

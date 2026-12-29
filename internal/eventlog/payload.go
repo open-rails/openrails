@@ -24,6 +24,7 @@ var idPrefixes = map[string]string{
 	"payment_method_id": "pm_", "product_id": "prod_", "subscription_id": "sub_", "invoice_id": "in_",
 	"mandate_id": "mdt_", "dispute_id": "dsp_", "credit_grant_id": "wgr_", "credit_note_id": "cn_",
 	"commit_id": "cmt_", "installment_id": "cmi_",
+	"discount_id":        "dsc_",
 	"price_migration_id": "pmig_", "from_product_id": "prod_", "to_product_id": "prod_",
 }
 

@@ -135,11 +135,13 @@ func (q *Queries) ListExistingNotificationFacts(ctx context.Context, arg ListExi
 }
 
 const listNoticeChanges = `-- name: ListNoticeChanges :many
-SELECT id, event_type, data FROM billing.eventlog_events
+SELECT id, event_type, occurred_at, data FROM billing.eventlog_events
 WHERE merchant_id = $1::uuid AND subject_id = $2::uuid::text
   AND source = 'notification' AND subject_type = 'customer' AND erased_at IS NULL
   AND (event_type = $3::text OR (event_type IN ('notice_updated', 'notice_resolved') AND data->>'notice_kind' = $3::text))
-  AND (data->>'subscription_id' = $4::text OR data->>'invoice_id' = $4::text)
+  AND (data->>'subscription_id' = $4::text
+       OR data->>'invoice_id' = $4::text
+       OR data->>'product_id' = $4::text)
 ORDER BY position DESC
 LIMIT 20
 `
@@ -152,14 +154,15 @@ type ListNoticeChangesParams struct {
 }
 
 type ListNoticeChangesRow struct {
-	ID        string
-	EventType string
-	Data      []byte
+	ID         string
+	EventType  string
+	OccurredAt time.Time
+	Data       []byte
 }
 
 // A customer's facts that may change one notice, newest first: facts of its
-// kind and its updates and resolutions, naming its subscription or invoice
-// (by public id). The caller maps each to the notice it changes.
+// kind and its updates and resolutions, naming its subscription, invoice,
+// or product (by public id). The caller maps each to the notice it changes.
 func (q *Queries) ListNoticeChanges(ctx context.Context, arg ListNoticeChangesParams) ([]ListNoticeChangesRow, error) {
 	rows, err := q.db.Query(ctx, listNoticeChanges,
 		arg.MerchantID,
@@ -174,10 +177,143 @@ func (q *Queries) ListNoticeChanges(ctx context.Context, arg ListNoticeChangesPa
 	var items []ListNoticeChangesRow
 	for rows.Next() {
 		var i ListNoticeChangesRow
-		if err := rows.Scan(&i.ID, &i.EventType, &i.Data); err != nil {
+		if err := rows.Scan(
+			&i.ID,
+			&i.EventType,
+			&i.OccurredAt,
+			&i.Data,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listOpenAccessRenewalNotices = `-- name: ListOpenAccessRenewalNotices :many
+SELECT latest.subject_id::uuid AS customer_id, latest.product_id::text AS product_id, latest.ended_at::timestamptz AS ends_at
+FROM (
+    SELECT DISTINCT ON (e.subject_id, e.data->>'product_id')
+           e.subject_id, e.event_type, e.data->>'product_id' AS product_id, e.data->>'ended_at' AS ended_at
+    FROM billing.eventlog_events e
+    WHERE e.merchant_id = $1::uuid
+      AND e.subject_id = ANY($2::text[])
+      AND e.source = 'notification' AND e.subject_type = 'customer' AND e.erased_at IS NULL
+      AND (e.event_type = 'access_renewal_required'
+           OR (e.event_type = 'notice_resolved' AND e.data->>'notice_kind' = 'access_renewal_required'))
+      AND e.data->>'product_id' IS NOT NULL
+    ORDER BY e.subject_id, e.data->>'product_id', e.position DESC
+) latest
+WHERE latest.event_type = 'access_renewal_required' AND latest.ended_at IS NOT NULL
+ORDER BY latest.subject_id, latest.product_id
+`
+
+type ListOpenAccessRenewalNoticesParams struct {
+	MerchantID  uuid.UUID
+	CustomerIds []string
+}
+
+type ListOpenAccessRenewalNoticesRow struct {
+	CustomerID uuid.UUID
+	ProductID  string
+	EndsAt     time.Time
+}
+
+// The access_renewal_required notices open for any of these customers, each
+// with its product (by public id) and the deadline it shows.
+func (q *Queries) ListOpenAccessRenewalNotices(ctx context.Context, arg ListOpenAccessRenewalNoticesParams) ([]ListOpenAccessRenewalNoticesRow, error) {
+	rows, err := q.db.Query(ctx, listOpenAccessRenewalNotices, arg.MerchantID, arg.CustomerIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListOpenAccessRenewalNoticesRow
+	for rows.Next() {
+		var i ListOpenAccessRenewalNoticesRow
+		if err := rows.Scan(&i.CustomerID, &i.ProductID, &i.EndsAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listPurchaseRenewalNoticeProducts = `-- name: ListPurchaseRenewalNoticeProducts :many
+WITH covered AS (
+    SELECT l.product_id
+    FROM billing.invoice_lines l
+    WHERE $2::uuid IS NOT NULL
+      AND l.merchant_id = $1::uuid
+      AND l.invoice_id = $2::uuid
+      AND l.product_id IS NOT NULL
+      AND l.source IS NULL
+      AND l.amount >= 0
+    UNION
+    SELECT pa.product_id
+    FROM billing.product_access pa
+    WHERE $3::uuid IS NOT NULL
+      AND pa.merchant_id = $1::uuid
+      AND pa.customer_id = $4::uuid
+      AND pa.source_type = 'purchase'
+      AND pa.revoked_at IS NULL
+      AND pa.deleted_at IS NULL
+      AND (pa.payment_id = $3::uuid
+           OR pa.source_id = $3::uuid::text)
+    UNION
+    SELECT $5::uuid AS product_id
+    WHERE $5::uuid IS NOT NULL
+),
+groups AS (
+    SELECT DISTINCT p.tier_group
+    FROM billing.products p
+    WHERE p.merchant_id = $1::uuid
+      AND p.id IN (SELECT product_id FROM covered)
+      AND p.tier_group IS NOT NULL
+)
+SELECT DISTINCT p.id
+FROM billing.products p
+WHERE p.merchant_id = $1::uuid
+  AND (p.id IN (SELECT product_id FROM covered)
+       OR (p.tier_group IS NOT NULL AND p.tier_group IN (SELECT tier_group FROM groups)))
+ORDER BY p.id
+`
+
+type ListPurchaseRenewalNoticeProductsParams struct {
+	MerchantID uuid.UUID
+	InvoiceID  *uuid.UUID
+	PaymentID  *uuid.UUID
+	CustomerID uuid.UUID
+	ProductID  *uuid.UUID
+}
+
+// Product IDs covered by a one-off purchase (from invoice_lines, live
+// purchase product_access rows for payment_id, or explicit product_id) plus
+// sibling products sharing the same tier_group.
+func (q *Queries) ListPurchaseRenewalNoticeProducts(ctx context.Context, arg ListPurchaseRenewalNoticeProductsParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listPurchaseRenewalNoticeProducts,
+		arg.MerchantID,
+		arg.InvoiceID,
+		arg.PaymentID,
+		arg.CustomerID,
+		arg.ProductID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -314,6 +450,66 @@ func (q *Queries) ListRestoredProductSubscriptions(ctx context.Context, arg List
 		arg.SuspendWhenHeld,
 		arg.SuspendDuringDunning,
 	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listSubscriptionRenewalNoticeProducts = `-- name: ListSubscriptionRenewalNoticeProducts :many
+WITH covered AS (
+    SELECT s.product_id, s.tier_group
+    FROM billing.subscriptions s
+    WHERE s.merchant_id = $1::uuid
+      AND s.id = $2::uuid
+      AND s.deleted_at IS NULL
+    UNION
+    SELECT si.product_id, si.tier_group
+    FROM billing.subscription_items si
+    WHERE si.merchant_id = $1::uuid
+      AND si.subscription_id = $2::uuid
+      AND si.removed_at IS NULL
+),
+groups AS (
+    SELECT DISTINCT p.tier_group
+    FROM billing.products p
+    WHERE p.merchant_id = $1::uuid
+      AND p.id IN (SELECT product_id FROM covered)
+      AND p.tier_group IS NOT NULL
+    UNION
+    SELECT DISTINCT c.tier_group
+    FROM covered c
+    WHERE c.tier_group IS NOT NULL
+)
+SELECT DISTINCT p.id
+FROM billing.products p
+WHERE p.merchant_id = $1::uuid
+  AND (p.id IN (SELECT product_id FROM covered)
+       OR (p.tier_group IS NOT NULL AND p.tier_group IN (SELECT tier_group FROM groups)))
+ORDER BY p.id
+`
+
+type ListSubscriptionRenewalNoticeProductsParams struct {
+	MerchantID     uuid.UUID
+	SubscriptionID uuid.UUID
+}
+
+// Product IDs covered by subscription_id (its primary product and live
+// non-removed items) plus any sibling products sharing the same tier_group.
+func (q *Queries) ListSubscriptionRenewalNoticeProducts(ctx context.Context, arg ListSubscriptionRenewalNoticeProductsParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listSubscriptionRenewalNoticeProducts, arg.MerchantID, arg.SubscriptionID)
 	if err != nil {
 		return nil, err
 	}

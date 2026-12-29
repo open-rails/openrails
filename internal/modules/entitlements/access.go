@@ -111,7 +111,7 @@ func (a *Access) Grant(ctx context.Context, in GrantInput) (row gen.BillingProdu
 		return row, false, err
 	}
 	switch {
-	case in.Source == models.AccessSourceGrant:
+	case in.Source == models.AccessSourceGrant && in.GrantReason != models.GrantReasonMigration:
 		row, err = a.q.GetProductAccessByIdempotencyKey(ctx, gen.GetProductAccessByIdempotencyKeyParams{MerchantID: a.merchant, IdempotencyKey: in.SourceID})
 	case in.Source == models.AccessSourcePurchase && in.Payment != nil:
 		row, err = a.q.GetProductAccessByPurchase(ctx, gen.GetProductAccessByPurchaseParams{MerchantID: a.merchant, PaymentID: *in.Payment, ProductID: in.Product})
@@ -167,7 +167,7 @@ func (a *Access) Bound(ctx context.Context, id uuid.UUID, at time.Time) (bool, e
 		allChanged = append(allChanged, changed...)
 		next, err := a.q.GetProductAccessByIdempotencyKey(ctx, gen.GetProductAccessByIdempotencyKeyParams{
 			MerchantID:     a.merchant,
-			IdempotencyKey: "moved:" + billing.EntitlementGrantID(cur).String(),
+			IdempotencyKey: movedSourcePrefix + billing.EntitlementGrantID(cur).String(),
 		})
 		if errors.Is(err, pgx.ErrNoRows) {
 			break
@@ -182,6 +182,10 @@ func (a *Access) Bound(ctx context.Context, id uuid.UUID, at time.Time) (bool, e
 	}
 	return len(allChanged) > 0, servicelog.EndAccess(ctx, a.q, a.merchant, allChanged)
 }
+
+// movedSourcePrefix starts the source id of the remainder a paid pass splits
+// off a started grant, before that grant's id.
+const movedSourcePrefix = "moved:"
 
 // MoveGrantsAfter moves the free time a paid window [from, to) of a
 // customer's product would overlap to after it, in order and contiguous, so
@@ -236,7 +240,7 @@ func (a *Access) moveGrantsAfter(ctx context.Context, customer, product uuid.UUI
 			if g.GrantReason != nil {
 				reason = models.GrantReason(*g.GrantReason)
 			}
-			moved, _, err := a.Grant(ctx, GrantInput{Customer: customer, Product: product, Source: models.AccessSourceGrant, SourceID: "moved:" + billing.EntitlementGrantID(g.ID).String(),
+			moved, _, err := a.Grant(ctx, GrantInput{Customer: customer, Product: product, Source: models.AccessSourceGrant, SourceID: movedSourcePrefix + billing.EntitlementGrantID(g.ID).String(),
 				StartsAt: cursor, EndsAt: &end, Note: g.Note, Actor: actor, GrantReason: reason})
 			if err != nil {
 				return err

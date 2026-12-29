@@ -2,7 +2,10 @@ package subscriptions
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -13,7 +16,9 @@ import (
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/discounts"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
+	"github.com/open-rails/openrails/internal/notice"
 	"github.com/open-rails/openrails/internal/notificationinbox"
 	"github.com/open-rails/openrails/internal/shared/uuidutil"
 	"github.com/open-rails/openrails/internal/subscriptionlog"
@@ -22,6 +27,14 @@ import (
 // AccessEndedLookback bounds access-ended notices: a close older than this is
 // stale news, never told.
 const AccessEndedLookback = 30 * 24 * time.Hour
+
+// AccessRenewalReminderLead is how far ahead of a renewal grace deadline the
+// automatic pre-deadline reminder fires. AccessRenewalReminderMinAge prevents
+// short grace waves (<= 48h) from immediately sending both notices back-to-back.
+const (
+	AccessRenewalReminderLead   = 48 * time.Hour
+	AccessRenewalReminderMinAge = 24 * time.Hour
+)
 
 // CreateNotificationIfAbsent records notification once by its caller-supplied
 // ID, with its customer message (billingfact.Record). An existing ID is
@@ -126,6 +139,11 @@ func RecordAccessEnded(ctx context.Context, database *db.DB, customer uuid.UUID,
 				return err
 			}
 		}
+		if row.ErasedAt == nil {
+			if err := notificationinbox.ResolveAccessRenewal(ctx, q, customer, now, product.UUID()); err != nil {
+				return err
+			}
+		}
 		if subscription.IsZero() {
 			return nil
 		}
@@ -137,6 +155,160 @@ func RecordAccessEnded(ctx context.Context, database *db.DB, customer uuid.UUID,
 			return err
 		}
 		return subscriptionlog.RecordEnded(ctx, q, &sub, closedAt)
+	})
+}
+
+// RecordAccessRenewalReminder emits access_renewal_reminder at most once per
+// (customer, product, endsAt) when an access_renewal_required notice is still
+// open (and was opened at least AccessRenewalReminderMinAge ago), the customer
+// still has free access to product ending within
+// (now, now + AccessRenewalReminderLead], and neither paid for it nor was
+// granted it by staff. Any quoted discount is re-verified as
+// active, unredeemed, and unexpired before being repeated in the reminder.
+func RecordAccessRenewalReminder(ctx context.Context, database *db.DB, customer uuid.UUID, product billing.ProductID, now time.Time) error {
+	now = now.UTC().Truncate(time.Microsecond)
+	reminderCutoff := now.Add(AccessRenewalReminderLead)
+	minCreatedAt := now.Add(-AccessRenewalReminderMinAge)
+	return database.RunInTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		txdb := database.NewWithPgxTx(tx)
+		mid, err := merchant.Require(ctx)
+		if err != nil {
+			return err
+		}
+		q := txdb.Gen(ctx)
+		if _, err := q.LockCustomerForSpend(ctx, gen.LockCustomerForSpendParams{MerchantID: mid.UUID(), ID: customer}); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil
+			}
+			return err
+		}
+		cust, err := q.GetCustomer(ctx, gen.GetCustomerParams{MerchantID: mid.UUID(), ID: customer})
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil
+			}
+			return err
+		}
+		if cust.ErasedAt != nil {
+			return nil
+		}
+		prod, err := q.GetProductByID(ctx, gen.GetProductByIDParams{MerchantID: mid.UUID(), ID: product.UUID()})
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil
+			}
+			return err
+		}
+		standing, err := entitlements.LoadRenewalStanding(ctx, q, customer, prod, now)
+		if err != nil || standing.Paid || standing.Staff {
+			return err
+		}
+		end, live := standing.CoveredUntil(now)
+		if !live || end == nil || end.After(reminderCutoff) {
+			return nil
+		}
+		endsAt := end.UTC().Truncate(time.Microsecond)
+
+		factID := uuidutil.DerivedV7(endsAt, customer, uuidutil.Name("access-renewal-reminder", prod.ID.String(), endsAt.Format(time.RFC3339Nano)))
+		exists, err := q.NotificationFactExists(ctx, gen.NotificationFactExistsParams{
+			MerchantID: mid.UUID(),
+			ID:         billingfact.EventID(factID),
+		})
+		if err != nil || exists {
+			return err
+		}
+
+		open, err := notificationinbox.OpenAccessRenewals(ctx, q, customer, prod.ID)
+		if err != nil {
+			return err
+		}
+		asked := slices.IndexFunc(open, func(a notificationinbox.AccessRenewal) bool { return a.Ref.Kind == notice.AccessRenewalRequired })
+		if asked < 0 || open[asked].ToldAt.After(minCreatedAt) {
+			return nil
+		}
+		reqData := open[asked].Data
+
+		productName := reqData.ProductName
+		if productName == "" {
+			productName = strings.TrimSpace(prod.DisplayName)
+			if productName == "" {
+				productName = prod.Key
+			}
+		}
+		remData := models.NotificationData{
+			ProductID:             billing.ProductID(prod.ID),
+			ProductName:           productName,
+			EndedAt:               &endsAt,
+			Currency:              reqData.Currency,
+			BillingIntervalMonths: reqData.BillingIntervalMonths,
+			BillingIntervalHours:  reqData.BillingIntervalHours,
+			RecoveryAction:        billing.NotificationRecoveryResubscribe,
+		}
+		if reqData.OldAmount != nil && reqData.Amount != nil && *reqData.OldAmount > *reqData.Amount {
+			quoteDiscount := false
+			var (
+				discountDur billing.DiscountDuration
+				cycles      *int
+				discountExp *time.Time
+			)
+			if !reqData.DiscountID.IsZero() {
+				d, dErr := q.GetDiscount(ctx, gen.GetDiscountParams{MerchantID: mid.UUID(), ID: reqData.DiscountID.UUID()})
+				if dErr != nil && !db.IsNotFound(dErr) {
+					return dErr
+				}
+				if dErr == nil && d.Status == string(billing.DiscountStatusActive) && (d.RedeemBy == nil || d.RedeemBy.After(now)) {
+					cd, cdErr := q.GetActiveCustomerDiscountByDiscount(ctx, gen.GetActiveCustomerDiscountByDiscountParams{
+						MerchantID: mid.UUID(),
+						CustomerID: customer,
+						DiscountID: d.ID,
+					})
+					if cdErr != nil && !db.IsNotFound(cdErr) {
+						return cdErr
+					}
+					if cdErr == nil && cd.Status == string(billing.CustomerDiscountStatusActive) && (cd.ExpiresAt == nil || cd.ExpiresAt.After(now)) {
+						quoteDiscount = true
+						discountDur, cycles = billing.DiscountDuration(d.Duration), models.DerefIntPtr(d.DurationCycles)
+						discountExp = discounts.ClampExpiresAt(cd.ExpiresAt, d.RedeemBy)
+					}
+				}
+			} else if reqData.DiscountExpiresAt == nil || reqData.DiscountExpiresAt.After(now) {
+				quoteDiscount = true
+				discountDur, cycles = reqData.DiscountDuration, reqData.DiscountDurationCycles
+				discountExp = reqData.DiscountExpiresAt
+			}
+			if quoteDiscount {
+				amt := *reqData.Amount
+				old := *reqData.OldAmount
+				remData.Amount = &amt
+				remData.OldAmount = &old
+				remData.DiscountID = reqData.DiscountID
+				remData.DiscountDuration, remData.DiscountDurationCycles = discountDur, cycles
+				if discountExp != nil {
+					exp := discountExp.UTC()
+					remData.DiscountExpiresAt = &exp
+				}
+			} else {
+				reg := *reqData.OldAmount
+				remData.Amount = &reg
+			}
+		} else if reqData.Amount != nil {
+			amt := *reqData.Amount
+			remData.Amount = &amt
+		}
+
+		raw, err := json.Marshal(remData)
+		if err != nil {
+			return err
+		}
+		_, err = billingfact.Record(ctx, q, billingfact.Fact{
+			ID:         factID,
+			MerchantID: mid.UUID(),
+			CustomerID: customer,
+			EventType:  string(models.NotificationAccessRenewalReminder),
+			Data:       raw,
+			CreatedAt:  now,
+		})
+		return err
 	})
 }
 

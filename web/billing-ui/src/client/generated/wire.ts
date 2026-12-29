@@ -10,6 +10,13 @@ export type ListPage<T> = {
 // Maximum items or ids accepted in one batch request (billing.MaxBatchItems).
 export const MAX_BATCH_ITEMS = 100
 
+export type AccessRenewalCutGrant = {
+  grant_id: string
+  reason: "comp" | "import" | "migration" | "staff"
+  note: string | null
+  ends_at: string | null
+}
+
 export type AccessTenure = {
   as_of: string
   seconds: Record<string, number> | null
@@ -1329,6 +1336,7 @@ export type DeclaredAdminGrant = {
   source_id?: string
   starts_at?: string
   ends_at?: string
+  note?: string
 }
 
 export type DeclaredBilling = {
@@ -3642,6 +3650,40 @@ export type ReportPortalFailureParams = {
   surface?: "direct" | "embedded" | "pay_url"
   driver?: "captcha" | "collect_js" | "iframe" | "page" | "platform" | "stripe_elements" | "stripe_wallets"
   reason?: "captcha_failed" | "csp_blocked" | "elements_mount_failed" | "elements_mount_timeout" | "elements_script_failed" | "iframe_load_timeout" | "page_boot_failed" | "tokenization_failed"
+}
+
+export type RequestAccessRenewalItem = {
+  customer_id?: string
+  grace_ends_at?: string
+  discount_id?: string
+  discount_expires_at?: string
+  price_id?: string
+}
+
+export type RequestAccessRenewalItemResult = {
+  customer_id: string
+  outcome: "grace_kept" | "scheduled" | "skipped_no_access" | "skipped_paid" | "skipped_staff"
+  grace_ends_at: string | null
+  grant_id: string | null
+  cut_grants: AccessRenewalCutGrant[]
+  customer_discount_id: string | null
+  discount_attached: boolean
+  notice_queued: boolean
+}
+
+export type RequestAccessRenewalParams = {
+  product_id?: string
+  grace_ends_at?: string
+  notify?: boolean
+  dry_run?: boolean
+  note?: string
+  items?: RequestAccessRenewalItem[]
+}
+
+export type RequestAccessRenewalResult = {
+  dry_run: boolean
+  grace_ends_at: string
+  items: RequestAccessRenewalItemResult[]
 }
 
 export type Reservation = {

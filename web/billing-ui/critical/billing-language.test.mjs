@@ -259,6 +259,8 @@ let resolveMessages
 let useCollectJS
 let useCardEntry
 let localeBundles
+let isBillingNotification
+let billingNotificationAction
 
 const savedGlobals = {}
 
@@ -298,6 +300,8 @@ before(async () => {
   ;({ BillingNotification } = await ssr.ssrLoadModule(
     "/src/components/billing-notification.tsx"
   ))
+  ;({ isBillingNotification, billingNotificationAction } =
+    await ssr.ssrLoadModule("/src/lib/billing-notification.ts"))
   ;({ createBillingClient } = await ssr.ssrLoadModule("/src/client/client.ts"))
   ;({ useMessages } = await ssr.ssrLoadModule("/src/i18n/context.ts"))
   ;({ useUiSettings } = await ssr.ssrLoadModule("/src/scope-context.ts"))
@@ -866,6 +870,33 @@ describe("@openrails/billing-ui built-in language & lazy locale loading", () => 
       )
     } finally {
       await mountedFallback.unmount()
+    }
+  })
+
+  it("recognizes access_renewal_required and access_renewal_reminder notices and maps their action to resubscribe", async () => {
+    for (const [kind, title] of [
+      ["openrails.access_renewal_required", "Action required: renew your Pro access"],
+      ["openrails.access_renewal_reminder", "Final reminder: your Pro access ends on January 15, 2027"],
+    ]) {
+      const item = {
+        kind,
+        data: {
+          title,
+          body: "Your Pro access ends on January 15, 2027.",
+          fields: [],
+        },
+      }
+      assert.equal(isBillingNotification(item), true)
+      assert.equal(billingNotificationAction(item), "resubscribe")
+
+      const html = renderToStaticMarkup(
+        React.createElement(BillingNotification, {
+          item,
+          actions: { resubscribe: "/plans" },
+        })
+      )
+      assert.ok(html.includes(title))
+      assert.ok(html.includes('href="/plans"'))
     }
   })
 
