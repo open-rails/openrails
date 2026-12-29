@@ -23,91 +23,6 @@ func (q *Queries) AcquireAccessTimelineLock(ctx context.Context, key int64) erro
 	return err
 }
 
-const boundGrantsForRenewal = `-- name: BoundGrantsForRenewal :many
-UPDATE billing.product_access pa SET
-    ends_at = CASE WHEN pa.starts_at < $1::timestamptz
-        THEN $1::timestamptz ELSE pa.ends_at END,
-    granted_ends_at = CASE WHEN pa.starts_at < $1::timestamptz
-        THEN LEAST(COALESCE(pa.granted_ends_at, $1::timestamptz), $1::timestamptz)
-        ELSE pa.granted_ends_at END,
-    requested_ends_at = CASE WHEN pa.starts_at < $1::timestamptz
-        THEN COALESCE(pa.requested_ends_at, $1::timestamptz)
-        ELSE pa.requested_ends_at END,
-    deleted_at = CASE WHEN pa.starts_at >= $1::timestamptz
-        THEN $2::timestamptz ELSE pa.deleted_at END,
-    updated_at = $2::timestamptz
-WHERE pa.merchant_id = $3::uuid
-  AND pa.customer_id = $4::uuid
-  AND pa.product_id = $5::uuid
-  AND pa.source_type = 'grant'
-  AND COALESCE(pa.grant_reason, '') <> 'staff'
-  AND pa.revoked_at IS NULL
-  AND pa.deleted_at IS NULL
-  AND (pa.ends_at IS NULL OR pa.ends_at > $1::timestamptz)
-RETURNING pa.id, pa.merchant_id, pa.customer_id, pa.product_id, pa.source_type, pa.source_id, pa.payment_id, pa.starts_at, pa.ends_at, pa.granted_ends_at, pa.requested_ends_at, pa.revoked_at, pa.revoke_reason, pa.deleted_at, pa.created_at, pa.updated_at, pa.quantity, pa.actor, pa.grant_reason, pa.note
-`
-
-type BoundGrantsForRenewalParams struct {
-	GraceEndsAt time.Time
-	Now         time.Time
-	MerchantID  uuid.UUID
-	CustomerID  uuid.UUID
-	ProductID   uuid.UUID
-}
-
-// Bounds every live non-staff free grant of (customer_id, product_id) that
-// extends past grace_ends_at (or is indefinite): future-starting grants with
-// starts_at >= grace_ends_at are soft-deleted; started or earlier-starting
-// grants are bounded to grace_ends_at with requested_ends_at set so
-// ListDurationCompWindowsEndingAfter never comp-rolls bounded grants past
-// paid renewals and they never block checkout.
-func (q *Queries) BoundGrantsForRenewal(ctx context.Context, arg BoundGrantsForRenewalParams) ([]BillingProductAccess, error) {
-	rows, err := q.db.Query(ctx, boundGrantsForRenewal,
-		arg.GraceEndsAt,
-		arg.Now,
-		arg.MerchantID,
-		arg.CustomerID,
-		arg.ProductID,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []BillingProductAccess
-	for rows.Next() {
-		var i BillingProductAccess
-		if err := rows.Scan(
-			&i.ID,
-			&i.MerchantID,
-			&i.CustomerID,
-			&i.ProductID,
-			&i.SourceType,
-			&i.SourceID,
-			&i.PaymentID,
-			&i.StartsAt,
-			&i.EndsAt,
-			&i.GrantedEndsAt,
-			&i.RequestedEndsAt,
-			&i.RevokedAt,
-			&i.RevokeReason,
-			&i.DeletedAt,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-			&i.Quantity,
-			&i.Actor,
-			&i.GrantReason,
-			&i.Note,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const boundProductAccessByID = `-- name: BoundProductAccessByID :many
 UPDATE billing.product_access pa SET
     ends_at = CASE WHEN pa.starts_at < $1::timestamptz
@@ -440,17 +355,32 @@ SELECT (
     )
     OR EXISTS (
         SELECT 1
-        FROM billing.product_access a
-        JOIN billing.products p ON p.merchant_id = a.merchant_id AND p.id = a.product_id
-        WHERE a.merchant_id = $1::uuid
-          AND a.customer_id = $2::uuid
-          AND a.source_type = 'purchase'
-          AND a.revoked_at IS NULL
-          AND a.deleted_at IS NULL
-          AND (a.product_id = $3::uuid
+        FROM billing.product_access pa
+        JOIN billing.products p ON p.merchant_id = pa.merchant_id AND p.id = pa.product_id
+        WHERE pa.merchant_id = $1::uuid
+          AND pa.customer_id = $2::uuid
+          AND pa.revoked_at IS NULL
+          AND pa.deleted_at IS NULL
+          AND (pa.product_id = $3::uuid
                OR ($4::text IS NOT NULL
                    AND p.tier_group = $4::text))
-          AND (a.ends_at IS NULL OR a.ends_at > $5::timestamptz)
+          AND (pa.ends_at IS NULL OR pa.ends_at > $5::timestamptz)
+          AND (pa.source_type = 'purchase' OR
+            -- fragment:begin imported_purchase
+            (pa.source_type = 'grant' AND pa.grant_reason = 'import' AND EXISTS (
+                WITH RECURSIVE origin(source_id) AS (
+                    SELECT pa.source_id
+                    UNION
+                    SELECT earlier.source_id
+                    FROM origin
+                    JOIN billing.product_access earlier
+                      ON earlier.merchant_id = pa.merchant_id AND earlier.customer_id = pa.customer_id
+                     AND origin.source_id = 'moved:eg_' || earlier.id::text
+                )
+                SELECT 1 FROM origin WHERE starts_with(origin.source_id, 'import:purchase:')
+            ))
+            -- fragment:end imported_purchase
+          )
     )
 )::boolean
 `
@@ -463,10 +393,10 @@ type CustomerHasLivePaidProductOwnershipParams struct {
 	Now        time.Time
 }
 
-// Whether the customer holds live or unexpired paid ownership of product_id
-// (or another product in tier_group): a live/unexpired subscription (primary
-// or live subscription_item) or a live purchase window. Free grants and
-// historical book_history rows are excluded.
+// Whether the customer paid for product_id, or another product of tier_group,
+// and still holds it: a live or unexpired subscription (primary or a live
+// item), a purchase window, or a purchase a billing book declared. Other free
+// grants and book_history rows do not count.
 func (q *Queries) CustomerHasLivePaidProductOwnership(ctx context.Context, arg CustomerHasLivePaidProductOwnershipParams) (bool, error) {
 	row := q.db.QueryRow(ctx, customerHasLivePaidProductOwnership,
 		arg.MerchantID,
@@ -474,48 +404,6 @@ func (q *Queries) CustomerHasLivePaidProductOwnership(ctx context.Context, arg C
 		arg.ProductID,
 		arg.TierGroup,
 		arg.Now,
-	)
-	var column_1 bool
-	err := row.Scan(&column_1)
-	return column_1, err
-}
-
-const customerHasLiveStaffGrant = `-- name: CustomerHasLiveStaffGrant :one
-SELECT EXISTS (
-    SELECT 1
-    FROM billing.product_access pa
-    JOIN billing.products p ON p.merchant_id = pa.merchant_id AND p.id = pa.product_id
-    WHERE pa.merchant_id = $1::uuid
-      AND pa.customer_id = $2::uuid
-      AND pa.source_type = 'grant'
-      AND pa.grant_reason = 'staff'
-      AND pa.revoked_at IS NULL
-      AND pa.deleted_at IS NULL
-      AND pa.starts_at <= $3::timestamptz
-      AND (pa.ends_at IS NULL OR pa.ends_at > $3::timestamptz)
-      AND (pa.product_id = $4::uuid
-           OR ($5::text IS NOT NULL
-               AND p.tier_group = $5::text))
-)::boolean
-`
-
-type CustomerHasLiveStaffGrantParams struct {
-	MerchantID uuid.UUID
-	CustomerID uuid.UUID
-	Now        time.Time
-	ProductID  uuid.UUID
-	TierGroup  *string
-}
-
-// Whether the customer holds a live staff grant (grant_reason = 'staff')
-// covering product_id or another product in tier_group at now.
-func (q *Queries) CustomerHasLiveStaffGrant(ctx context.Context, arg CustomerHasLiveStaffGrantParams) (bool, error) {
-	row := q.db.QueryRow(ctx, customerHasLiveStaffGrant,
-		arg.MerchantID,
-		arg.CustomerID,
-		arg.Now,
-		arg.ProductID,
-		arg.TierGroup,
 	)
 	var column_1 bool
 	err := row.Scan(&column_1)
@@ -760,60 +648,6 @@ func (q *Queries) GetProductAccessByIdempotencyKey(ctx context.Context, arg GetP
 	return i, err
 }
 
-const getProductAccessByMigrationSource = `-- name: GetProductAccessByMigrationSource :one
-SELECT id, merchant_id, customer_id, product_id, source_type, source_id, payment_id, starts_at, ends_at, granted_ends_at, requested_ends_at, revoked_at, revoke_reason, deleted_at, created_at, updated_at, quantity, actor, grant_reason, note FROM billing.product_access
-WHERE merchant_id = $1::uuid
-  AND customer_id = $2::uuid
-  AND product_id = $3::uuid
-  AND source_type = 'grant'
-  AND grant_reason = 'migration'
-  AND source_id = $4::text
-ORDER BY id DESC
-LIMIT 1
-`
-
-type GetProductAccessByMigrationSourceParams struct {
-	MerchantID uuid.UUID
-	CustomerID uuid.UUID
-	ProductID  uuid.UUID
-	SourceID   string
-}
-
-// A migration grant recorded under its deterministic renewal source_id,
-// removed or not.
-func (q *Queries) GetProductAccessByMigrationSource(ctx context.Context, arg GetProductAccessByMigrationSourceParams) (BillingProductAccess, error) {
-	row := q.db.QueryRow(ctx, getProductAccessByMigrationSource,
-		arg.MerchantID,
-		arg.CustomerID,
-		arg.ProductID,
-		arg.SourceID,
-	)
-	var i BillingProductAccess
-	err := row.Scan(
-		&i.ID,
-		&i.MerchantID,
-		&i.CustomerID,
-		&i.ProductID,
-		&i.SourceType,
-		&i.SourceID,
-		&i.PaymentID,
-		&i.StartsAt,
-		&i.EndsAt,
-		&i.GrantedEndsAt,
-		&i.RequestedEndsAt,
-		&i.RevokedAt,
-		&i.RevokeReason,
-		&i.DeletedAt,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-		&i.Quantity,
-		&i.Actor,
-		&i.GrantReason,
-		&i.Note,
-	)
-	return i, err
-}
-
 const getProductAccessByPurchase = `-- name: GetProductAccessByPurchase :one
 SELECT id, merchant_id, customer_id, product_id, source_type, source_id, payment_id, starts_at, ends_at, granted_ends_at, requested_ends_at, revoked_at, revoke_reason, deleted_at, created_at, updated_at, quantity, actor, grant_reason, note FROM billing.product_access
 WHERE merchant_id = $1::uuid AND source_type = 'purchase'
@@ -867,6 +701,59 @@ type GetProductAccessRecordParams struct {
 // A window as recorded, removed or not.
 func (q *Queries) GetProductAccessRecord(ctx context.Context, arg GetProductAccessRecordParams) (BillingProductAccess, error) {
 	row := q.db.QueryRow(ctx, getProductAccessRecord, arg.MerchantID, arg.ID)
+	var i BillingProductAccess
+	err := row.Scan(
+		&i.ID,
+		&i.MerchantID,
+		&i.CustomerID,
+		&i.ProductID,
+		&i.SourceType,
+		&i.SourceID,
+		&i.PaymentID,
+		&i.StartsAt,
+		&i.EndsAt,
+		&i.GrantedEndsAt,
+		&i.RequestedEndsAt,
+		&i.RevokedAt,
+		&i.RevokeReason,
+		&i.DeletedAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.Quantity,
+		&i.Actor,
+		&i.GrantReason,
+		&i.Note,
+	)
+	return i, err
+}
+
+const getRenewalGrant = `-- name: GetRenewalGrant :one
+SELECT id, merchant_id, customer_id, product_id, source_type, source_id, payment_id, starts_at, ends_at, granted_ends_at, requested_ends_at, revoked_at, revoke_reason, deleted_at, created_at, updated_at, quantity, actor, grant_reason, note FROM billing.product_access
+WHERE merchant_id = $1::uuid
+  AND customer_id = $2::uuid
+  AND product_id = $3::uuid
+  AND source_type = 'grant'
+  AND grant_reason = 'migration'
+  AND source_id = $4::text
+ORDER BY id DESC
+LIMIT 1
+`
+
+type GetRenewalGrantParams struct {
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+	ProductID  uuid.UUID
+	SourceID   string
+}
+
+// The grace a renewal wave granted under its source_id, removed or not.
+func (q *Queries) GetRenewalGrant(ctx context.Context, arg GetRenewalGrantParams) (BillingProductAccess, error) {
+	row := q.db.QueryRow(ctx, getRenewalGrant,
+		arg.MerchantID,
+		arg.CustomerID,
+		arg.ProductID,
+		arg.SourceID,
+	)
 	var i BillingProductAccess
 	err := row.Scan(
 		&i.ID,
@@ -1807,66 +1694,6 @@ func (q *Queries) ListLiveFinitePurchasesForTimeline(ctx context.Context, arg Li
 	return items, nil
 }
 
-const listLiveGrantsForProduct = `-- name: ListLiveGrantsForProduct :many
-SELECT id, merchant_id, customer_id, product_id, source_type, source_id, payment_id, starts_at, ends_at, granted_ends_at, requested_ends_at, revoked_at, revoke_reason, deleted_at, created_at, updated_at, quantity, actor, grant_reason, note FROM billing.product_access pa
-WHERE pa.merchant_id = $1::uuid
-  AND pa.customer_id = $2::uuid
-  AND pa.product_id = $3::uuid
-  AND pa.source_type = 'grant'
-  AND pa.revoked_at IS NULL
-  AND pa.deleted_at IS NULL
-ORDER BY pa.starts_at ASC, pa.id ASC
-`
-
-type ListLiveGrantsForProductParams struct {
-	MerchantID uuid.UUID
-	CustomerID uuid.UUID
-	ProductID  uuid.UUID
-}
-
-// A customer's live free grants of one product (neither revoked nor deleted),
-// in deterministic start order.
-func (q *Queries) ListLiveGrantsForProduct(ctx context.Context, arg ListLiveGrantsForProductParams) ([]BillingProductAccess, error) {
-	rows, err := q.db.Query(ctx, listLiveGrantsForProduct, arg.MerchantID, arg.CustomerID, arg.ProductID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []BillingProductAccess
-	for rows.Next() {
-		var i BillingProductAccess
-		if err := rows.Scan(
-			&i.ID,
-			&i.MerchantID,
-			&i.CustomerID,
-			&i.ProductID,
-			&i.SourceType,
-			&i.SourceID,
-			&i.PaymentID,
-			&i.StartsAt,
-			&i.EndsAt,
-			&i.GrantedEndsAt,
-			&i.RequestedEndsAt,
-			&i.RevokedAt,
-			&i.RevokeReason,
-			&i.DeletedAt,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-			&i.Quantity,
-			&i.Actor,
-			&i.GrantReason,
-			&i.Note,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listLivePaidNonPurchaseWindowsForTimeline = `-- name: ListLivePaidNonPurchaseWindowsForTimeline :many
 SELECT starts_at::timestamptz AS starts_at, ends_at::timestamptz AS ends_at
 FROM (
@@ -2259,6 +2086,78 @@ func (q *Queries) ListProductAccessViews(ctx context.Context, arg ListProductAcc
 			&i.Note,
 			&i.ProductKey,
 			&i.ProductName,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listUnexpiredGrantsForRenewal = `-- name: ListUnexpiredGrantsForRenewal :many
+SELECT id, merchant_id, customer_id, product_id, source_type, source_id, payment_id, starts_at, ends_at, granted_ends_at, requested_ends_at, revoked_at, revoke_reason, deleted_at, created_at, updated_at, quantity, actor, grant_reason, note FROM billing.product_access pa
+WHERE pa.merchant_id = $1::uuid
+  AND pa.customer_id = $2::uuid
+  AND pa.source_type = 'grant'
+  AND pa.revoked_at IS NULL
+  AND pa.deleted_at IS NULL
+  AND (pa.ends_at IS NULL OR pa.ends_at > $3::timestamptz)
+  AND (pa.product_id = $4::uuid
+       OR pa.product_id IN (SELECT p.id FROM billing.products p
+                            WHERE p.merchant_id = $1::uuid
+                              AND p.tier_group = $5::text))
+ORDER BY pa.starts_at ASC, pa.id ASC
+`
+
+type ListUnexpiredGrantsForRenewalParams struct {
+	MerchantID uuid.UUID
+	CustomerID uuid.UUID
+	Now        time.Time
+	ProductID  uuid.UUID
+	TierGroup  *string
+}
+
+// A customer's free grants, unexpired at now, of one product or another of
+// its tier group, in start order.
+func (q *Queries) ListUnexpiredGrantsForRenewal(ctx context.Context, arg ListUnexpiredGrantsForRenewalParams) ([]BillingProductAccess, error) {
+	rows, err := q.db.Query(ctx, listUnexpiredGrantsForRenewal,
+		arg.MerchantID,
+		arg.CustomerID,
+		arg.Now,
+		arg.ProductID,
+		arg.TierGroup,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BillingProductAccess
+	for rows.Next() {
+		var i BillingProductAccess
+		if err := rows.Scan(
+			&i.ID,
+			&i.MerchantID,
+			&i.CustomerID,
+			&i.ProductID,
+			&i.SourceType,
+			&i.SourceID,
+			&i.PaymentID,
+			&i.StartsAt,
+			&i.EndsAt,
+			&i.GrantedEndsAt,
+			&i.RequestedEndsAt,
+			&i.RevokedAt,
+			&i.RevokeReason,
+			&i.DeletedAt,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.Quantity,
+			&i.Actor,
+			&i.GrantReason,
+			&i.Note,
 		); err != nil {
 			return nil, err
 		}

@@ -35,6 +35,7 @@ const (
 	AdminOperationExtend           AdminOperation = "extend"
 	AdminOperationOffChannel       AdminOperation = "off_channel"
 	AdminOperationGrant            AdminOperation = "grant"
+	AdminOperationRenewal          AdminOperation = "access_renewal"
 	AdminOperationDeploymentConfig AdminOperation = "deployment_config"
 )
 
@@ -56,6 +57,10 @@ var adminRateLimitPolicies = map[AdminOperation][]adminRateLimitWindow{
 	// Grants are counted by item: one full batch a minute.
 	AdminOperationGrant: {
 		{name: "minute", duration: time.Minute, limit: billing.MaxBatchItems},
+	},
+	// A renewal wave goes out in full batches, each previewed first.
+	AdminOperationRenewal: {
+		{name: "minute", duration: time.Minute, limit: 10 * billing.MaxBatchItems},
 	},
 	AdminOperationDeploymentConfig: {
 		{name: "minute", duration: time.Minute, limit: 10},

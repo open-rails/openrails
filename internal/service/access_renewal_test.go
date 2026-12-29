@@ -11,6 +11,7 @@ import (
 
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
+	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
@@ -116,6 +117,17 @@ func TestValidateRenewalDiscountAndNoticeData(t *testing.T) {
 		require.Equal(t, billing.CodeDiscountExpired, ae.Code)
 	})
 
+	t.Run("a discount whose minimum the price does not meet is refused as at checkout", func(t *testing.T) {
+		off, least := int64(5_000_000), amt+1
+		d := gen.BillingDiscount{ID: uuid.New(), Status: string(billing.DiscountStatusActive), Kind: string(billing.DiscountKindFixed), Amount: &off, Currency: &cur,
+			Duration: string(billing.DiscountDurationForever), MinSubtotal: &least, MinSubtotalCurrency: &cur}
+		_, err := validateRenewalDiscount(d, prod, &price, activeIDs, now, "items[0].discount_id")
+		var ae *apperr.Error
+		require.True(t, errors.As(err, &ae))
+		require.Equal(t, billing.CodeDiscountNotApplicable, ae.Code)
+		require.Equal(t, "items[0].discount_id", ae.Param)
+	})
+
 	t.Run("scoped mismatch and 100 percent forever discount are refused even without resolved price", func(t *testing.T) {
 		off := int64(5_000_000)
 		wrongScope := gen.BillingDiscount{
@@ -164,7 +176,7 @@ func TestValidateRenewalDiscountAndNoticeData(t *testing.T) {
 	t.Run("deterministic source_id fits column bound and fact ID is stable", func(t *testing.T) {
 		cust := uuid.New()
 		maxKey := strings.Repeat("k", maxRenewalIdempotencyKeyBytes)
-		require.LessOrEqual(t, len(renewalGrantSourceID(maxKey, cust)), 255)
+		require.LessOrEqual(t, len(entitlements.RenewalSourceID(maxKey, cust)), 255)
 		require.Equal(t, renewalNoticeFactID(grace, cust, prod.ID, "k1"), renewalNoticeFactID(grace, cust, prod.ID, "k1"))
 		require.NotEqual(t, renewalNoticeFactID(grace, cust, prod.ID, "k1"), renewalNoticeFactID(grace, cust, prod.ID, "k2"))
 	})

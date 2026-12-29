@@ -22,6 +22,7 @@ import (
 	"github.com/open-rails/openrails/internal/db/models"
 	"github.com/open-rails/openrails/internal/failpoint"
 	"github.com/open-rails/openrails/internal/merchant"
+	"github.com/open-rails/openrails/internal/modules/entitlements"
 	"github.com/open-rails/openrails/internal/modules/mrrhistory"
 	"github.com/open-rails/openrails/internal/modules/payments"
 	"github.com/open-rails/openrails/internal/rails"
@@ -270,6 +271,10 @@ func (l *landing) land(ctx context.Context) error {
 	}
 	if err := l.purchases(ctx); err != nil {
 		return err
+	}
+	// Access the book gave may outlast what a renewal notice says.
+	if err := entitlements.ResolveOutlastedRenewals(ctx, l.q, l.merchant, customerIDs, l.now); err != nil {
+		return fmt.Errorf("resolve outlasted renewal notices: %w", err)
 	}
 	if err := l.writeRecords(ctx); err != nil {
 		return err

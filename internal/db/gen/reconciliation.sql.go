@@ -1262,6 +1262,22 @@ live_tail AS (
            eg.product_id,
            bool_and(pa.ends_at IS NOT NULL) AS all_finite,
            bool_or(COALESCE(pa.grant_reason, '') = 'staff') AS has_staff,
+           bool_or(pa.source_type = 'purchase' OR
+             -- fragment:begin imported_purchase
+             (pa.source_type = 'grant' AND pa.grant_reason = 'import' AND EXISTS (
+                 WITH RECURSIVE origin(source_id) AS (
+                     SELECT pa.source_id
+                     UNION
+                     SELECT earlier.source_id
+                     FROM origin
+                     JOIN billing.product_access earlier
+                       ON earlier.merchant_id = pa.merchant_id AND earlier.customer_id = pa.customer_id
+                      AND origin.source_id = 'moved:eg_' || earlier.id::text
+                 )
+                 SELECT 1 FROM origin WHERE starts_with(origin.source_id, 'import:purchase:')
+             ))
+             -- fragment:end imported_purchase
+           ) AS has_purchase,
            max(pa.ends_at)::timestamptz AS ends_at
     FROM expiring_grants eg
     JOIN billing.product_access pa
@@ -1280,6 +1296,7 @@ JOIN billing.customers c
   ON c.merchant_id = $1::uuid AND c.id = lt.customer_id
 WHERE lt.all_finite
   AND NOT lt.has_staff
+  AND NOT lt.has_purchase
   AND lt.ends_at > $2::timestamptz
   AND lt.ends_at <= $3::timestamptz
   AND c.erased_at IS NULL
@@ -1344,7 +1361,7 @@ type ListUpcomingAccessRenewalRemindersRow struct {
 
 // Customers with a live non-staff grant ending within (now, reminder_before]
 // whose overall live grant access for that product ends at that finite
-// deadline (no indefinite, staff, or later-ending live grant), who have an
+// deadline (no indefinite, staff, purchased, or later-ending live grant), who have an
 // unresolved access_renewal_required fact created on or before created_before,
 // have not already been sent access_renewal_reminder for that deadline in the
 // current open cycle, and are not erased. Callers re-verify open notice state,

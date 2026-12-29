@@ -133,6 +133,9 @@ func (s *EntitlementService) GrantProduct(ctx context.Context, g Grant) (*gen.Bi
 	if window == nil || window.SourceID != g.IdempotencyKey || window.CustomerID != g.CustomerID || window.ProductID != g.ProductID {
 		return nil, false, ErrIdempotencyKeyReused
 	}
+	if err := ResolveOutlastedRenewals(ctx, s.db.Gen(ctx), mid.UUID(), []uuid.UUID{g.CustomerID}, s.now()); err != nil {
+		return nil, false, err
+	}
 	if err := incidents.Applied(ctx, s.db.Gen(ctx), mid.UUID()); err != nil {
 		return nil, false, fmt.Errorf("record grant approval: %w", err)
 	}

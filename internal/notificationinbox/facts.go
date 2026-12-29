@@ -58,48 +58,41 @@ func Resolve(ctx context.Context, q *gen.Queries, customer uuid.UUID, at time.Ti
 // Update records an ongoing notice's content at at when it changed: a
 // notice_updated fact of the notice's kind with data, whose job publishes it
 // over the notice, unread again. The same content again, or one naming no
-// subscription, invoice, or product, records nothing, so a repeated call never
+// subscription, invoice or product, records nothing, so a repeated call never
 // marks the notice unread. Its case's email is not sent again.
 func Update(ctx context.Context, q *gen.Queries, customer uuid.UUID, kind string, data models.NotificationData, at time.Time) error {
-	_, err := UpdateIfChanged(ctx, q, customer, kind, data, at)
-	return err
-}
-
-// UpdateIfChanged is Update, reporting whether a notice_updated fact was
-// recorded.
-func UpdateIfChanged(ctx context.Context, q *gen.Queries, customer uuid.UUID, kind string, data models.NotificationData, at time.Time) (bool, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
-		return false, err
+		return err
 	}
 	ref, ok := refOf(data, kind)
 	if !ok {
-		return false, nil
+		return nil
 	}
 	last, shown, found, err := latest(ctx, q, mid.UUID(), customer, ref)
 	if err != nil {
-		return false, err
+		return err
 	}
 	if found && !last.Withdrawn && sameContent(shown, data) {
-		return false, nil
+		return nil
 	}
 	data.NoticeKind = kind
 	raw, err := json.Marshal(data)
 	if err != nil {
-		return false, err
+		return err
 	}
 	if at.IsZero() {
 		at = db.BusinessTimeOf(q, time.Now())
 	}
-	recordedAt, err := billingfact.Record(ctx, q, billingfact.Fact{
+	_, err = billingfact.Record(ctx, q, billingfact.Fact{
 		ID:         uuidutil.NewV7(),
 		MerchantID: mid.UUID(), CustomerID: customer, EventType: notice.Updated, Data: raw, CreatedAt: at.UTC(),
 	})
-	return !recordedAt.IsZero(), err
+	return err
 }
 
-// WouldChange reports whether publishing kind with data for customer would
-// create a new notice or update an existing open notice's content.
+// WouldChange reports whether the customer's notice of kind is not already
+// shown with data's content.
 func WouldChange(ctx context.Context, q *gen.Queries, customer uuid.UUID, kind string, data models.NotificationData) (bool, error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
@@ -128,8 +121,8 @@ func Open(ctx context.Context, q *gen.Queries, customer uuid.UUID, ref notice.Re
 }
 
 // OpenState reports whether ref is currently open and, when open, returns its
-// latest content along with the occurred_at timestamp of the opening fact that
-// began the current open cycle (ignoring any earlier resolved cycle).
+// latest content and when it was last told in full (an update is not), in its
+// current open cycle.
 func OpenState(ctx context.Context, q *gen.Queries, customer uuid.UUID, ref notice.Ref) (open bool, data models.NotificationData, openedAt time.Time, err error) {
 	mid, err := merchant.Require(ctx)
 	if err != nil {
@@ -169,6 +162,35 @@ func OpenState(ctx context.Context, q *gen.Queries, customer uuid.UUID, ref noti
 		}
 	}
 	return open, data, openedAt, nil
+}
+
+// OpenAccessRenewals are the access-renewal notices and reminders open for
+// customer on products.
+func OpenAccessRenewals(ctx context.Context, q *gen.Queries, customer uuid.UUID, products ...uuid.UUID) ([]notice.Ref, error) {
+	var refs []notice.Ref
+	for _, product := range products {
+		for _, kind := range []string{notice.AccessRenewalRequired, notice.AccessRenewalReminder} {
+			ref := notice.Product(product, kind)
+			open, err := Open(ctx, q, customer, ref)
+			if err != nil {
+				return nil, err
+			}
+			if open {
+				refs = append(refs, ref)
+			}
+		}
+	}
+	return refs, nil
+}
+
+// ResolveAccessRenewal resolves the access-renewal notices and reminders open
+// for customer on products.
+func ResolveAccessRenewal(ctx context.Context, q *gen.Queries, customer uuid.UUID, at time.Time, products ...uuid.UUID) error {
+	refs, err := OpenAccessRenewals(ctx, q, customer, products...)
+	if err != nil {
+		return err
+	}
+	return Resolve(ctx, q, customer, at, refs...)
 }
 
 func listChanges(ctx context.Context, q *gen.Queries, merchantID, customer uuid.UUID, ref notice.Ref) ([]gen.ListNoticeChangesRow, error) {

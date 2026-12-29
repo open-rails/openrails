@@ -139,7 +139,7 @@ func RecordAccessEnded(ctx context.Context, database *db.DB, customer uuid.UUID,
 			}
 		}
 		if row.ErasedAt == nil {
-			if err := resolveRenewalNoticesForProducts(ctx, q, customer, now, []uuid.UUID{product.UUID()}); err != nil {
+			if err := notificationinbox.ResolveAccessRenewal(ctx, q, customer, now, product.UUID()); err != nil {
 				return err
 			}
 		}
@@ -160,9 +160,9 @@ func RecordAccessEnded(ctx context.Context, database *db.DB, customer uuid.UUID,
 // RecordAccessRenewalReminder emits access_renewal_reminder at most once per
 // (customer, product, endsAt) when an access_renewal_required notice is still
 // open (and was opened at least AccessRenewalReminderMinAge ago), the customer
-// still has live non-staff free grant access for product ending within
-// (now, now + AccessRenewalReminderLead], and holds neither live paid
-// ownership nor a live staff grant. Any quoted discount is re-verified as
+// still has free access to product ending within
+// (now, now + AccessRenewalReminderLead], and neither paid for it nor was
+// granted it by staff. Any quoted discount is re-verified as
 // active, unredeemed, and unexpired before being repeated in the reminder.
 func RecordAccessRenewalReminder(ctx context.Context, database *db.DB, customer uuid.UUID, product billing.ProductID, now time.Time) error {
 	now = now.UTC().Truncate(time.Microsecond)
@@ -198,62 +198,15 @@ func RecordAccessRenewalReminder(ctx context.Context, database *db.DB, customer 
 			}
 			return err
 		}
-		paid, err := q.CustomerHasLivePaidProductOwnership(ctx, gen.CustomerHasLivePaidProductOwnershipParams{
-			MerchantID: mid.UUID(),
-			CustomerID: customer,
-			ProductID:  prod.ID,
-			TierGroup:  prod.TierGroup,
-			Now:        now,
-		})
-		if err != nil || paid {
+		standing, err := entitlements.LoadRenewalStanding(ctx, q, customer, prod, now)
+		if err != nil || standing.Paid || standing.Staff {
 			return err
 		}
-		staff, err := q.CustomerHasLiveStaffGrant(ctx, gen.CustomerHasLiveStaffGrantParams{
-			MerchantID: mid.UUID(),
-			CustomerID: customer,
-			ProductID:  prod.ID,
-			TierGroup:  prod.TierGroup,
-			Now:        now,
-		})
-		if err != nil || staff {
-			return err
-		}
-		grants, err := q.ListLiveGrantsForProduct(ctx, gen.ListLiveGrantsForProductParams{
-			MerchantID: mid.UUID(),
-			CustomerID: customer,
-			ProductID:  prod.ID,
-		})
-		if err != nil {
-			return err
-		}
-		var (
-			hasLive bool
-			endsAt  time.Time
-		)
-		for _, g := range grants {
-			if g.StartsAt.After(now) {
-				continue
-			}
-			if g.EndsAt == nil {
-				return nil
-			}
-			if !g.EndsAt.After(now) {
-				continue
-			}
-			if !hasLive || g.EndsAt.After(endsAt) {
-				hasLive = true
-				endsAt = g.EndsAt.UTC().Truncate(time.Microsecond)
-			}
-		}
-		if !hasLive || !endsAt.After(now) || endsAt.After(reminderCutoff) {
+		end, live := standing.CoveredUntil(now)
+		if !live || end == nil || end.After(reminderCutoff) {
 			return nil
 		}
-		// Skip if a seamless follow-on grant continues access past endsAt.
-		for _, g := range grants {
-			if !g.StartsAt.After(endsAt) && (g.EndsAt == nil || g.EndsAt.After(endsAt)) {
-				return nil
-			}
-		}
+		endsAt := end.UTC().Truncate(time.Microsecond)
 
 		factID := uuidutil.DerivedV7(endsAt, customer, uuidutil.Name("access-renewal-reminder", prod.ID.String(), endsAt.Format(time.RFC3339Nano)))
 		exists, err := q.NotificationFactExists(ctx, gen.NotificationFactExistsParams{
@@ -292,6 +245,7 @@ func RecordAccessRenewalReminder(ctx context.Context, database *db.DB, customer 
 			quoteDiscount := false
 			var (
 				discountDur billing.DiscountDuration
+				cycles      *int
 				discountExp *time.Time
 			)
 			if !reqData.DiscountID.IsZero() {
@@ -310,13 +264,13 @@ func RecordAccessRenewalReminder(ctx context.Context, database *db.DB, customer 
 					}
 					if cdErr == nil && cd.Status == string(billing.CustomerDiscountStatusActive) && (cd.ExpiresAt == nil || cd.ExpiresAt.After(now)) {
 						quoteDiscount = true
-						discountDur = billing.DiscountDuration(d.Duration)
+						discountDur, cycles = billing.DiscountDuration(d.Duration), models.DerefIntPtr(d.DurationCycles)
 						discountExp = discounts.ClampExpiresAt(cd.ExpiresAt, d.RedeemBy)
 					}
 				}
 			} else if reqData.DiscountExpiresAt == nil || reqData.DiscountExpiresAt.After(now) {
 				quoteDiscount = true
-				discountDur = reqData.DiscountDuration
+				discountDur, cycles = reqData.DiscountDuration, reqData.DiscountDurationCycles
 				discountExp = reqData.DiscountExpiresAt
 			}
 			if quoteDiscount {
@@ -325,7 +279,7 @@ func RecordAccessRenewalReminder(ctx context.Context, database *db.DB, customer 
 				remData.Amount = &amt
 				remData.OldAmount = &old
 				remData.DiscountID = reqData.DiscountID
-				remData.DiscountDuration = discountDur
+				remData.DiscountDuration, remData.DiscountDurationCycles = discountDur, cycles
 				if discountExp != nil {
 					exp := discountExp.UTC()
 					remData.DiscountExpiresAt = &exp

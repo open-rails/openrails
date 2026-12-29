@@ -50,17 +50,20 @@ var entitlementsRoutes = []Route{
 			"A retry after staff removed a window it granted (revoked before it started) is resource_conflict; " +
 			"grant again under a new key.",
 		Request: billing.CreateEntitlementGrantBatchParams{}, Responses: []Reply{{201, billing.CreateEntitlementGrantBatchResult{}}}, Errors: codes("authentication_required", "idempotency_key_required", "idempotency_key_reused", "invalid_param", "resource_conflict", "resource_not_found"), Handler: h(handlers.CreateProductAccessBatch), Service: (*service.Service).GrantProductAccess},
-	{Method: POST, Path: "/v1/entitlement-grants/request-renewal", Group: Admin, Auth: AuthMerchant, Name: "RequestAccessRenewal", Level: LevelUpdate, Limit: middleware.AdminOperationGrant, IdempotencyKey: true,
-		Doc: "RequestAccessRenewal transitions 1 to billing.MaxBatchItems unique customers atomically onto a finite grace " +
-			"window for params.ProductID ending at each item's GraceEndsAt (defaulting to params.GraceEndsAt), bounding " +
-			"any indefinite or longer-running non-staff free grants down to that deadline, optionally attaching an active " +
-			"discount, and queuing an ongoing access_renewal_required notice (followed by an automatic 48-hour " +
-			"access_renewal_reminder; both are withdrawn automatically when the customer subscribes, purchases, or loses " +
-			"access). Customers who already hold live or unexpired paid ownership of params.ProductID or its tier group " +
-			"are returned as skipped_paid, and customers holding a live staff grant covering params.ProductID or its " +
-			"tier group are returned as skipped_staff, with zero writes and zero notices. Set params.DryRun to preview " +
-			"exact per-item outcomes without mutating state. idempotencyKey is required when params.DryRun is false.",
-		Request: billing.RequestAccessRenewalParams{}, Responses: []Reply{{200, billing.RequestAccessRenewalResult{}}}, Errors: codes("authentication_required", "discount_exhausted", "discount_expired", "discount_invalid", "discount_not_applicable", "idempotency_key_in_use", "idempotency_key_required", "idempotency_key_reused", "invalid_param", "resource_conflict", "resource_not_found", "service_unavailable"), Handler: h(handlers.RequestAccessRenewal), Service: (*service.Service).RequestAccessRenewal},
+	{Method: POST, Path: "/v1/entitlement-grants/request-renewal", Group: Admin, Auth: AuthMerchant, Name: "RequestAccessRenewal", Level: LevelUpdate, Limit: middleware.AdminOperationRenewal, IdempotencyKey: true,
+		Doc: "RequestAccessRenewal asks 1 to billing.MaxBatchItems customers who hold params.ProductID free to subscribe: " +
+			"their access ends at each item's GraceEndsAt (defaulting to params.GraceEndsAt), at least 24 hours ahead. " +
+			"Comps and imported grants that would outlast it are returned in CutGrants and end in favour of one finite " +
+			"grace grant; an active discount is attached when named; and an access_renewal_required notice is queued " +
+			"(followed by an access_renewal_reminder 48 hours before the deadline; both are withdrawn when the customer " +
+			"subscribes, purchases, is granted longer access or loses it). A customer who paid for the product or its " +
+			"tier group, imported purchases included, is skipped_paid; one holding a staff grant skipped_staff; one " +
+			"holding no live free grant of the product skipped_no_access. Grace an earlier request promised is never " +
+			"shortened: an earlier deadline answers grace_kept with the later one and changes nothing. While the " +
+			"merchant's writes are readonly, which holds its email, a request that notifies is refused with " +
+			"provider_writes_disabled. Set params.DryRun to preview the outcomes and cut grants without changing " +
+			"anything. idempotencyKey is required when params.DryRun is false.",
+		Request: billing.RequestAccessRenewalParams{}, Responses: []Reply{{200, billing.RequestAccessRenewalResult{}}}, Errors: codes("authentication_required", "discount_exhausted", "discount_expired", "discount_invalid", "discount_not_applicable", "idempotency_key_in_use", "idempotency_key_required", "idempotency_key_reused", "invalid_param", "provider_writes_disabled", "resource_conflict", "resource_not_found", "service_unavailable"), Handler: h(handlers.RequestAccessRenewal), Service: (*service.Service).RequestAccessRenewal},
 	{Method: POST, Path: "/v1/entitlement-grants/{id}/revoke", Group: Admin, Auth: AuthMerchant, Name: "RevokeEntitlementGrant", Level: LevelUpdate,
 		Doc: "RevokeEntitlementGrant takes back a product a customer holds, with params.Reason; a window not yet " +
 			"started is removed. Revoking again changes nothing. A window of a subscription that still bills is " +

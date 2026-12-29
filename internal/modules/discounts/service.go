@@ -818,6 +818,18 @@ func ValidateAndPrice(ctx context.Context, q *gen.Queries, merchantID, customerI
 	return validateDiscountForPurchase(ctx, q, merchantID, customerID, discountRow, &codeRow, currency, lines, now)
 }
 
+// CheckMinimum refuses a discount whose minimum subtotal a checkout of
+// subtotal in currency does not meet.
+func CheckMinimum(d gen.BillingDiscount, currency string, subtotal int64) error {
+	if d.MinSubtotalCurrency != nil && !strings.EqualFold(*d.MinSubtotalCurrency, currency) {
+		return apperr.New(http.StatusBadRequest, billing.CodeDiscountNotApplicable, "Discount minimum subtotal currency does not match checkout currency.").WithParam("discount_code")
+	}
+	if d.MinSubtotal != nil && subtotal < *d.MinSubtotal {
+		return apperr.New(http.StatusBadRequest, billing.CodeDiscountNotApplicable, "Checkout subtotal does not meet the discount minimum.").WithParam("discount_code")
+	}
+	return nil
+}
+
 func validateDiscountForPurchase(ctx context.Context, q *gen.Queries, merchantID, customerID uuid.UUID, discountRow gen.BillingDiscount, codeRow *gen.BillingDiscountCode, currency string, lines []PriceCandidate, now time.Time) (*Applied, error) {
 	if discountRow.Status != string(billing.DiscountStatusActive) {
 		return nil, apperr.New(http.StatusBadRequest, billing.CodeDiscountInvalid, "Discount is archived.").WithParam("discount_code")
@@ -856,11 +868,8 @@ func validateDiscountForPurchase(ctx context.Context, q *gen.Queries, merchantID
 		subtotal += l.Amount
 	}
 
-	if discountRow.MinSubtotalCurrency != nil && !strings.EqualFold(*discountRow.MinSubtotalCurrency, currency) {
-		return nil, apperr.New(http.StatusBadRequest, billing.CodeDiscountNotApplicable, "Discount minimum subtotal currency does not match checkout currency.").WithParam("discount_code")
-	}
-	if discountRow.MinSubtotal != nil && subtotal < *discountRow.MinSubtotal {
-		return nil, apperr.New(http.StatusBadRequest, billing.CodeDiscountNotApplicable, "Checkout subtotal does not meet the discount minimum.").WithParam("discount_code")
+	if err := CheckMinimum(discountRow, currency, subtotal); err != nil {
+		return nil, err
 	}
 
 	terms := Terms{

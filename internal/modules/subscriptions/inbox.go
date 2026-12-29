@@ -66,7 +66,7 @@ func resolveRestored(ctx context.Context, d *db.DB, n *models.NotificationEvent)
 	if err != nil {
 		return err
 	}
-	refs, err := openRenewalNoticeRefs(ctx, q, n.CustomerID, productIDs)
+	refs, err := notificationinbox.OpenAccessRenewals(ctx, q, n.CustomerID, productIDs...)
 	if err != nil {
 		return err
 	}
@@ -135,35 +135,7 @@ func resolvePurchaseRenewalNotices(ctx context.Context, d *db.DB, n *models.Noti
 	if err != nil {
 		return err
 	}
-	return resolveRenewalNoticesForProducts(ctx, q, n.CustomerID, n.CreatedAt, productIDs)
-}
-
-func openRenewalNoticeRefs(ctx context.Context, q *gen.Queries, customerID uuid.UUID, productIDs []uuid.UUID) ([]notice.Ref, error) {
-	var refs []notice.Ref
-	for _, pid := range productIDs {
-		for _, kind := range []string{notice.AccessRenewalRequired, notice.AccessRenewalReminder} {
-			ref := notice.Product(pid, kind)
-			open, err := notificationinbox.Open(ctx, q, customerID, ref)
-			if err != nil {
-				return nil, err
-			}
-			if open {
-				refs = append(refs, ref)
-			}
-		}
-	}
-	return refs, nil
-}
-
-func resolveRenewalNoticesForProducts(ctx context.Context, q *gen.Queries, customerID uuid.UUID, at time.Time, productIDs []uuid.UUID) error {
-	if len(productIDs) == 0 {
-		return nil
-	}
-	refs, err := openRenewalNoticeRefs(ctx, q, customerID, productIDs)
-	if err != nil || len(refs) == 0 {
-		return err
-	}
-	return notificationinbox.Resolve(ctx, q, customerID, at, refs...)
+	return notificationinbox.ResolveAccessRenewal(ctx, q, n.CustomerID, n.CreatedAt, productIDs...)
 }
 
 func inDunningStatus(s models.SubscriptionStatus) bool {

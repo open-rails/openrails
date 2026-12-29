@@ -10,6 +10,13 @@ export type ListPage<T> = {
 // Maximum items or ids accepted in one batch request (billing.MaxBatchItems).
 export const MAX_BATCH_ITEMS = 100
 
+export type AccessRenewalCutGrant = {
+  grant_id: string
+  reason: "comp" | "import" | "migration" | "staff"
+  note: string | null
+  ends_at: string | null
+}
+
 export type AccessTenure = {
   as_of: string
   seconds: Record<string, number> | null
@@ -3655,10 +3662,10 @@ export type RequestAccessRenewalItem = {
 
 export type RequestAccessRenewalItemResult = {
   customer_id: string
-  outcome: "scheduled" | "skipped_paid" | "skipped_staff"
-  grace_ends_at?: string
+  outcome: "grace_kept" | "scheduled" | "skipped_no_access" | "skipped_paid" | "skipped_staff"
+  grace_ends_at: string | null
   grant_id: string | null
-  shortened_grants: number
+  cut_grants: AccessRenewalCutGrant[]
   customer_discount_id: string | null
   discount_attached: boolean
   notice_queued: boolean

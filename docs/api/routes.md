@@ -153,7 +153,7 @@ Staff work on customers, with `RouteGroups.Admin`: staff, machines and the Go cl
 | GET | `/v1/entitlement-grants` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `ListPage<EntitlementGrant>` |  |
 | POST | `/v1/entitlement-grants` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | `CreateEntitlementGrantParams` | 201 `EntitlementGrant` | limit `grant`; `Idempotency-Key` |
 | POST | `/v1/entitlement-grants/batch` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | `CreateEntitlementGrantBatchParams` | 201 `CreateEntitlementGrantBatchResult` | limit `grant`; `Idempotency-Key` |
-| POST | `/v1/entitlement-grants/request-renewal` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | `RequestAccessRenewalParams` | 200 `RequestAccessRenewalResult` | limit `grant`; `Idempotency-Key` |
+| POST | `/v1/entitlement-grants/request-renewal` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | `RequestAccessRenewalParams` | 200 `RequestAccessRenewalResult` | limit `access_renewal`; `Idempotency-Key` |
 | POST | `/v1/entitlement-grants/{id}/revoke` | merchant | `merchant:customer:manage`<br>`root:customer:manage` | `RevokeEntitlementGrantParams` | 200 `DeleteResult` |  |
 | GET | `/v1/customers` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `ListPage<Customer>` |  |
 | GET | `/v1/customers/expiring-cards` | merchant | `merchant:customer:read`<br>`root:customer:read` | — | 200 `ExpiringCardsResponse` |  |

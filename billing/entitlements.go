@@ -210,30 +210,44 @@ type EntitlementGrantListParams struct {
 	IDs         []EntitlementGrantID `form:"ids,comma"`
 }
 
+// MinAccessRenewalGrace is the shortest notice RequestRenewal gives: no
+// customer's access may end sooner after the call.
+const MinAccessRenewalGrace = 24 * time.Hour
+
 // AccessRenewalOutcome is what RequestRenewal did (or would do, when DryRun is
 // true) for one customer.
 type AccessRenewalOutcome string
 
 const (
 	// AccessRenewalOutcomeScheduled means the customer's access to ProductID
-	// is bounded to GraceEndsAt, any requested discount is attached, and an
-	// access_renewal_required notice is queued when Notify is true.
+	// ends at the result's GraceEndsAt, any requested discount is attached,
+	// and an access_renewal_required notice is queued when Notify is true and
+	// it tells something new.
 	AccessRenewalOutcomeScheduled AccessRenewalOutcome = "scheduled"
-	// AccessRenewalOutcomeSkippedPaid means the customer already holds a live
-	// or unexpired paid subscription or live purchase on the product or its
-	// tier group and was left untouched with no notice.
+	// AccessRenewalOutcomeGraceKept means an earlier request already promised
+	// the customer access until the result's later GraceEndsAt: their access,
+	// discount and notice are left as they are.
+	AccessRenewalOutcomeGraceKept AccessRenewalOutcome = "grace_kept"
+	// AccessRenewalOutcomeSkippedPaid means the customer paid for the product
+	// or another of its tier group and still holds it, by a subscription or a
+	// purchase, imported ones included, and was left untouched with no notice.
 	AccessRenewalOutcomeSkippedPaid AccessRenewalOutcome = "skipped_paid"
-	// AccessRenewalOutcomeSkippedStaff means the customer holds a live staff
-	// grant (grant_reason = 'staff') covering the product or its tier group
-	// and was left untouched with no notice.
+	// AccessRenewalOutcomeSkippedStaff means the customer holds an unexpired
+	// staff grant (grant_reason "staff") of the product or another of its
+	// tier group and was left untouched with no notice.
 	AccessRenewalOutcomeSkippedStaff AccessRenewalOutcome = "skipped_staff"
+	// AccessRenewalOutcomeSkippedNoAccess means the customer holds no live
+	// free grant of the product, so there is nothing to end: they were given
+	// none and told nothing.
+	AccessRenewalOutcomeSkippedNoAccess AccessRenewalOutcome = "skipped_no_access"
 )
 
-// RequestAccessRenewalParams transitions 1 to MaxBatchItems unique customers
-// onto a finite grace period for ProductID ending at GraceEndsAt, optionally
-// attaching a grandfathered discount and queuing an access_renewal_required
-// notice. Notify defaults to true when nil. DryRun computes exact per-item
-// outcomes without mutating state or emitting notices.
+// RequestAccessRenewalParams asks 1 to MaxBatchItems unique customers holding
+// ProductID free to subscribe: their access ends at GraceEndsAt, at least
+// MinAccessRenewalGrace ahead, unless they do. Notify defaults to true when
+// nil and is refused while the merchant's writes are readonly, whose emails
+// are held. DryRun computes each customer's outcome, changing and sending
+// nothing.
 type RequestAccessRenewalParams struct {
 	ProductID   ProductID                  `json:"product_id"`
 	GraceEndsAt time.Time                  `json:"grace_ends_at"`
@@ -243,11 +257,10 @@ type RequestAccessRenewalParams struct {
 	Items       []RequestAccessRenewalItem `json:"items"`
 }
 
-// RequestAccessRenewalItem names one customer in a renewal transition batch,
-// with an optional per-customer GraceEndsAt override (defaulting to the
-// batch-level GraceEndsAt), an optional discount (whose expiry defaults to the
-// item's effective GraceEndsAt), and an optional target recurring price for
-// displaying rates in the notice.
+// RequestAccessRenewalItem names one customer, with an optional GraceEndsAt
+// of their own, under the same minimum, an optional discount (whose expiry
+// defaults to the customer's deadline), and an optional recurring price whose
+// rate the notice shows.
 type RequestAccessRenewalItem struct {
 	CustomerID        CustomerID `json:"customer_id"`
 	GraceEndsAt       *time.Time `json:"grace_ends_at,omitempty"`
@@ -265,15 +278,26 @@ type RequestAccessRenewalResult struct {
 }
 
 // RequestAccessRenewalItemResult is what RequestRenewal did (or would do, when
-// DryRun is true) for one customer. GraceEndsAt is set to the customer's
-// effective deadline when Outcome is scheduled.
+// DryRun is true) for one customer. GraceEndsAt is when their access ends,
+// set when Outcome is scheduled or grace_kept. GrantID is the grace grant,
+// null in a preview of a new one. CutGrants are the free grants that would
+// have outlasted GraceEndsAt and end now in favour of the grace.
 type RequestAccessRenewalItemResult struct {
-	CustomerID         CustomerID           `json:"customer_id"`
-	Outcome            AccessRenewalOutcome `json:"outcome"`
-	GraceEndsAt        *time.Time           `json:"grace_ends_at,omitempty"`
-	GrantID            *EntitlementGrantID  `json:"grant_id"`
-	ShortenedGrants    int                  `json:"shortened_grants"`
-	CustomerDiscountID *CustomerDiscountID  `json:"customer_discount_id"`
-	DiscountAttached   bool                 `json:"discount_attached"`
-	NoticeQueued       bool                 `json:"notice_queued"`
+	CustomerID         CustomerID              `json:"customer_id"`
+	Outcome            AccessRenewalOutcome    `json:"outcome"`
+	GraceEndsAt        *time.Time              `json:"grace_ends_at"`
+	GrantID            *EntitlementGrantID     `json:"grant_id"`
+	CutGrants          []AccessRenewalCutGrant `json:"cut_grants"`
+	CustomerDiscountID *CustomerDiscountID     `json:"customer_discount_id"`
+	DiscountAttached   bool                    `json:"discount_attached"`
+	NoticeQueued       bool                    `json:"notice_queued"`
+}
+
+// AccessRenewalCutGrant is one free grant a renewal request cuts short: why
+// it was given, its note, and when it would have ended (null never).
+type AccessRenewalCutGrant struct {
+	GrantID EntitlementGrantID `json:"grant_id"`
+	Reason  GrantReason        `json:"reason"`
+	Note    *string            `json:"note"`
+	EndsAt  *time.Time         `json:"ends_at"`
 }

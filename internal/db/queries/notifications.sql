@@ -339,6 +339,25 @@ WHERE current.merchant_id = sqlc.arg(merchant_id)::uuid AND current.customer_id 
   )
 ORDER BY prior.id;
 
+-- name: ListOpenAccessRenewalNotices :many
+-- The access_renewal_required notices open for any of these customers, each
+-- with its product (by public id) and the deadline it shows.
+SELECT latest.subject_id::uuid AS customer_id, latest.product_id::text AS product_id, latest.ended_at::timestamptz AS ends_at
+FROM (
+    SELECT DISTINCT ON (e.subject_id, e.data->>'product_id')
+           e.subject_id, e.event_type, e.data->>'product_id' AS product_id, e.data->>'ended_at' AS ended_at
+    FROM billing.eventlog_events e
+    WHERE e.merchant_id = sqlc.arg(merchant_id)::uuid
+      AND e.subject_id = ANY(sqlc.arg(customer_ids)::text[])
+      AND e.source = 'notification' AND e.subject_type = 'customer' AND e.erased_at IS NULL
+      AND (e.event_type = 'access_renewal_required'
+           OR (e.event_type = 'notice_resolved' AND e.data->>'notice_kind' = 'access_renewal_required'))
+      AND e.data->>'product_id' IS NOT NULL
+    ORDER BY e.subject_id, e.data->>'product_id', e.position DESC
+) latest
+WHERE latest.event_type = 'access_renewal_required' AND latest.ended_at IS NOT NULL
+ORDER BY latest.subject_id, latest.product_id;
+
 -- name: ListSubscriptionRenewalNoticeProducts :many
 -- Product IDs covered by subscription_id (its primary product and live
 -- non-removed items) plus any sibling products sharing the same tier_group.

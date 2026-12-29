@@ -252,7 +252,8 @@ func parseCompKey(source, key string) (compWindow, bool) {
 	return w, true
 }
 
-// grantKey keys a purchase line's grant.
+// grantKey keys a purchase line's grant; the imported_purchase SQL fragment
+// knows a purchase by its prefix.
 func grantKey(source string, product uuid.UUID) string {
 	return "import:purchase:" + sourceDigest(source) + ":" + product.String()
 }

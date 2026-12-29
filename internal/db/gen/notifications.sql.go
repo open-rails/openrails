@@ -193,6 +193,57 @@ func (q *Queries) ListNoticeChanges(ctx context.Context, arg ListNoticeChangesPa
 	return items, nil
 }
 
+const listOpenAccessRenewalNotices = `-- name: ListOpenAccessRenewalNotices :many
+SELECT latest.subject_id::uuid AS customer_id, latest.product_id::text AS product_id, latest.ended_at::timestamptz AS ends_at
+FROM (
+    SELECT DISTINCT ON (e.subject_id, e.data->>'product_id')
+           e.subject_id, e.event_type, e.data->>'product_id' AS product_id, e.data->>'ended_at' AS ended_at
+    FROM billing.eventlog_events e
+    WHERE e.merchant_id = $1::uuid
+      AND e.subject_id = ANY($2::text[])
+      AND e.source = 'notification' AND e.subject_type = 'customer' AND e.erased_at IS NULL
+      AND (e.event_type = 'access_renewal_required'
+           OR (e.event_type = 'notice_resolved' AND e.data->>'notice_kind' = 'access_renewal_required'))
+      AND e.data->>'product_id' IS NOT NULL
+    ORDER BY e.subject_id, e.data->>'product_id', e.position DESC
+) latest
+WHERE latest.event_type = 'access_renewal_required' AND latest.ended_at IS NOT NULL
+ORDER BY latest.subject_id, latest.product_id
+`
+
+type ListOpenAccessRenewalNoticesParams struct {
+	MerchantID  uuid.UUID
+	CustomerIds []string
+}
+
+type ListOpenAccessRenewalNoticesRow struct {
+	CustomerID uuid.UUID
+	ProductID  string
+	EndsAt     time.Time
+}
+
+// The access_renewal_required notices open for any of these customers, each
+// with its product (by public id) and the deadline it shows.
+func (q *Queries) ListOpenAccessRenewalNotices(ctx context.Context, arg ListOpenAccessRenewalNoticesParams) ([]ListOpenAccessRenewalNoticesRow, error) {
+	rows, err := q.db.Query(ctx, listOpenAccessRenewalNotices, arg.MerchantID, arg.CustomerIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListOpenAccessRenewalNoticesRow
+	for rows.Next() {
+		var i ListOpenAccessRenewalNoticesRow
+		if err := rows.Scan(&i.CustomerID, &i.ProductID, &i.EndsAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listPurchaseRenewalNoticeProducts = `-- name: ListPurchaseRenewalNoticeProducts :many
 WITH covered AS (
     SELECT l.product_id
