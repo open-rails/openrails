@@ -341,18 +341,36 @@ func TestAccessRenewals(t *testing.T) {
 		require.Equal(t, billing.AccessRenewalOutcomeGraceKept, keptRes.Items[0].Outcome)
 		sameInstant(t, pulledEnd, *keptRes.Items[0].GraceEndsAt)
 
-		// Part 2: stacked passes P1 + P2 over a 7d comp on bob; refunding P1
-		// mid-pass pulls the comp back to fill P1's vacated slot and re-splits
-		// cleanly around still-live P2 with no gaps or overlaps.
+		// Part 2: stacked passes P1 + P2 over a 7d comp on bob (on a consumable
+		// pass product so two passes can stack); refunding P1 mid-pass pulls
+		// the comp back to fill P1's vacated slot and re-splits cleanly around
+		// still-live P2 with no gaps or overlaps.
+		stackProd, err := invoke[*billing.Product](t.Context(), w.alpha, "CreateProduct", billing.CreateProductParams{
+			Key: "stackable-pass", DisplayName: "Stackable Pass", Ownership: catalog.OwnershipConsumable, Entitlements: []string{"member:stackable"},
+		})
+		require.NoError(t, err)
+		stackPass3d, err := invoke[*billing.Price](t.Context(), w.alpha, "CreatePrice", billing.CreatePriceParams{
+			ProductID: stackProd.ID, Key: "stack-pass-3d", Currency: "USD", Kind: "fixed",
+			FixedPriceTerms: &billing.FixedPriceTerms{UnitAmount: decUSD(9_000_000), AccessDurationHours: ptr(3 * 24)},
+		})
+		require.NoError(t, err)
+		holdsStackable := func(customer billing.CustomerID, at time.Time) bool {
+			t.Helper()
+			check, err := w.alphaRemote.Entitlements().Check(t.Context(), billing.CheckEntitlementsParams{
+				CustomerID: customer, Entitlements: []string{"member:stackable"}, At: at,
+			})
+			require.NoError(t, err)
+			return check.Entitlements["member:stackable"]
+		}
 		bob := customerOf(w.authorityWorld.bob)
 		tBob := w.clock.Now()
 		_, err = w.alphaRemote.Entitlements().Grant(t.Context(), []billing.CreateEntitlementGrantParams{
-			{CustomerID: bob, ProductID: w.product.ID, Hours: ptr(7 * 24), Reason: billing.GrantReasonComp},
+			{CustomerID: bob, ProductID: stackProd.ID, Hours: ptr(7 * 24), Reason: billing.GrantReasonComp},
 		}, openrails.WithIdempotencyKey("bob-comp"))
 		require.NoError(t, err)
 		w.clock.Advance(24 * time.Hour)
-		bobP1 := buyPass(w.bobToken, pass3d.ID, "bob-pass-1")
-		bobP2 := buyPass(w.bobToken, pass3d.ID, "bob-pass-2")
+		bobP1 := buyPass(w.bobToken, stackPass3d.ID, "bob-pass-1")
+		bobP2 := buyPass(w.bobToken, stackPass3d.ID, "bob-pass-2")
 		w.clock.Advance(24 * time.Hour)
 		_, err = w.alpha.Payments().Refund(t.Context(), bobP1, billing.RefundPaymentParams{Full: true, Reason: "Refund first stacked pass"}, openrails.WithIdempotencyKey("bob-refund-1"))
 		require.NoError(t, err)
@@ -366,9 +384,9 @@ func TestAccessRenewals(t *testing.T) {
 			tBob.Add(7 * 24 * time.Hour),
 			tBob.Add(11*24*time.Hour - time.Microsecond),
 		} {
-			require.True(t, w.holds(t, bob, at), "bob holds continuous access at %v", at)
+			require.True(t, holdsStackable(bob, at), "bob holds continuous access at %v", at)
 		}
-		require.False(t, w.holds(t, bob, tBob.Add(11*24*time.Hour)))
+		require.False(t, holdsStackable(bob, tBob.Add(11*24*time.Hour)))
 		require.Equal(t, 0, accessEndedNotices(t, w.world, bob))
 
 		// Refund P2 too, then buy P3 overlapping the already-split live grant
@@ -377,11 +395,11 @@ func TestAccessRenewals(t *testing.T) {
 		// unbroken access through tBob+11d).
 		_, err = w.alpha.Payments().Refund(t.Context(), bobP2, billing.RefundPaymentParams{Full: true, Reason: "Refund second stacked pass"}, openrails.WithIdempotencyKey("bob-refund-2"))
 		require.NoError(t, err)
-		require.True(t, w.holds(t, bob, tBob.Add(8*24*time.Hour-time.Microsecond)))
-		require.False(t, w.holds(t, bob, tBob.Add(8*24*time.Hour)))
+		require.True(t, holdsStackable(bob, tBob.Add(8*24*time.Hour-time.Microsecond)))
+		require.False(t, holdsStackable(bob, tBob.Add(8*24*time.Hour)))
 
 		w.clock.Advance(24 * time.Hour)
-		_ = buyPass(w.bobToken, pass3d.ID, "bob-pass-3")
+		_ = buyPass(w.bobToken, stackPass3d.ID, "bob-pass-3")
 		for _, at := range []time.Time{
 			tBob.Add(3 * 24 * time.Hour),
 			tBob.Add(6*24*time.Hour - time.Microsecond),
@@ -389,9 +407,9 @@ func TestAccessRenewals(t *testing.T) {
 			tBob.Add(7 * 24 * time.Hour),
 			tBob.Add(11*24*time.Hour - time.Microsecond),
 		} {
-			require.True(t, w.holds(t, bob, at), "bob holds full preserved access after double split at %v", at)
+			require.True(t, holdsStackable(bob, at), "bob holds full preserved access after double split at %v", at)
 		}
-		require.False(t, w.holds(t, bob, tBob.Add(11*24*time.Hour)))
+		require.False(t, holdsStackable(bob, tBob.Add(11*24*time.Hour)))
 
 		// Part 3: a moved legacy migration grant (grant_reason='migration' not
 		// originating from a renewal wave) is cut by a wave rather than kept as

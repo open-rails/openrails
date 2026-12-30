@@ -444,6 +444,28 @@ func TestReadonlyMessages(t *testing.T) {
 		}, &cust2Tok)
 		require.NoError(t, w.alpha.Customers().Ensure(t.Context(), []billing.CustomerID{cust1, cust2}))
 		require.NoError(t, w.beta.Customers().Ensure(t.Context(), []billing.CustomerID{w.Merchants["beta"].CustomerID}))
+		// Provision customer emails into AuthKit's remote directory via SCIM so
+		// the standalone server's DirectEmail contact lookup resolves them.
+		provisionSCIM := func(slug string, cust billing.CustomerID, username, email string) {
+			t.Helper()
+			status, raw := w.request(t, http.MethodPost, hostDirectoryPath+"/Users", w.Merchants[slug].DirectoryKey, map[string]any{
+				"schemas":     []string{hostSCIMUserSchema},
+				"externalId":  cust.String(),
+				"userName":    username,
+				"displayName": username,
+				"emails":      []any{map[string]any{"value": email, "primary": true}},
+				"active":      true,
+			})
+			require.Equal(t, http.StatusCreated, status, string(raw))
+		}
+		provisionSCIM("alpha", cust1, "alpha-one", "alpha@critical.invalid")
+		provisionSCIM("alpha", cust2, "alpha-two", "second-alpha@critical.invalid")
+		provisionSCIM("beta", w.Merchants["beta"].CustomerID, "beta-one", "beta@critical.invalid")
+		gotCust1, err := w.alpha.Customers().Get(t.Context(), cust1)
+		require.NoError(t, err)
+		require.NotNil(t, gotCust1.Contact)
+		require.NotNil(t, gotCust1.Contact.Email)
+		require.Equal(t, "alpha@critical.invalid", *gotCust1.Contact.Email)
 
 		database, err := producerDB(w.pool, w.schema)
 		require.NoError(t, err)
