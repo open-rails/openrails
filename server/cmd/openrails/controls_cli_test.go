@@ -92,3 +92,16 @@ func TestParseHeldMailFilters(t *testing.T) {
 		t.Fatalf("unexpected parsed filters: cust=%v since=%v before=%v", cust, since, before)
 	}
 }
+
+func TestHeldMailMutationRejectsEmptyIDsWithAll(t *testing.T) {
+	for _, verb := range []string{"release", "discard"} {
+		cmd := newMerchantHeldMailCmd()
+		cmd.SetArgs([]string{verb, "--merchant", "alpha", "--ids", "", "--all", "--by", "ops", "--reason", "check"})
+		cmd.SilenceUsage = true
+		cmd.SilenceErrors = true
+		err := cmd.Execute()
+		if err == nil || !strings.Contains(err.Error(), "mutually exclusive") {
+			t.Fatalf("%s --ids '' --all: err = %v, want mutually exclusive error", verb, err)
+		}
+	}
+}

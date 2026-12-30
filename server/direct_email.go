@@ -56,11 +56,16 @@ func (s *Server) initDirectEmail(ctx context.Context, pool, readPool *pgxpool.Po
 		if pool == nil {
 			return nil
 		}
+		var now func() time.Time
+		if s.graph != nil && s.graph.Runtime != nil && s.graph.Runtime.Clock != nil {
+			now = s.graph.Runtime.Clock.Now
+		}
 		ob, err := outbox.New(outbox.Config{
 			Pool:     pool,
 			ReadPool: readPool,
 			Schema:   schema,
 			Logger:   s.log,
+			Now:      now,
 		})
 		if err != nil {
 			return err

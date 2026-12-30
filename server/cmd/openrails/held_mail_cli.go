@@ -157,6 +157,14 @@ func newMerchantHeldMailMutationCmd(verb, short, long string, discard bool) *cob
 			if format != "table" && format != "json" {
 				return fmt.Errorf("--format must be table or json, got %q", format)
 			}
+			idsChanged := cmd.Flags().Changed("ids")
+			if idsChanged && all {
+				return fmt.Errorf("--ids and --all are mutually exclusive")
+			}
+			cleanedIDs := cleanIDList(ids)
+			if idsChanged && len(cleanedIDs) == 0 {
+				return fmt.Errorf("--ids must name at least one delivery UUID")
+			}
 			cust, since, before, err := parseHeldMailFilters(customerRaw, sinceRaw, beforeRaw)
 			if err != nil {
 				return err
@@ -176,7 +184,7 @@ func newMerchantHeldMailMutationCmd(verb, short, long string, discard bool) *cob
 				return err
 			}
 			params := heldmail.MutationParams{
-				IDs:        cleanIDList(ids),
+				IDs:        cleanedIDs,
 				All:        all,
 				CustomerID: cust,
 				Category:   category,
@@ -217,7 +225,7 @@ func newMerchantHeldMailMutationCmd(verb, short, long string, discard bool) *cob
 	cmd.Flags().StringVar(&category, "category", "", "with --all: filter by message category")
 	cmd.Flags().StringVar(&sinceRaw, "since", "", "with --all: include emails created at or after this RFC 3339 timestamp")
 	cmd.Flags().StringVar(&beforeRaw, "before", "", "with --all: include emails created before this RFC 3339 timestamp")
-	cmd.Flags().IntVar(&limit, "limit", 0, "with --all: cap how many held emails to act on")
+	cmd.Flags().IntVar(&limit, "limit", 0, "with --all: cap how many held emails to act on (oldest first)")
 	cmd.Flags().StringVar(&by, "by", "", "who authorizes this action (required)")
 	_ = cmd.MarkFlagRequired("by")
 	cmd.Flags().StringVar(&reason, "reason", "", "why these emails are acted on (required)")

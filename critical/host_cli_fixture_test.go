@@ -4,6 +4,7 @@ package critical_test
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -37,6 +38,21 @@ func standaloneCLIResult(t *testing.T, w *standaloneWorld, args ...string) (stri
 	t.Helper()
 	output, err := schemaCLICommand(t, w.schema, nil, args...).CombinedOutput()
 	return string(output), err
+}
+
+// standaloneCLIStdout runs the operator CLI against w's schema and returns
+// stdout alone so stderr log lines never interleave with structured JSON output.
+func standaloneCLIStdout(t *testing.T, w *standaloneWorld, args ...string) string {
+	t.Helper()
+	output, err := schemaCLICommand(t, w.schema, nil, args...).Output()
+	if err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			require.NoError(t, err, "trusted operator CLI: stdout=%s stderr=%s", string(output), string(exitErr.Stderr))
+		}
+		require.NoError(t, err, "trusted operator CLI: stdout=%s", string(output))
+	}
+	return string(output)
 }
 
 // hostCLICommand is the operator CLI on w's database, its configuration

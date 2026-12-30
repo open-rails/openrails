@@ -50,7 +50,8 @@ type HeldMailPage struct {
 
 // ReleaseHeldMailParams selects held customer emails to release for delivery
 // and records who authorized the release and why. IDs and All are mutually
-// exclusive; filter fields require All.
+// exclusive; filter fields require All. When Limit is positive with All,
+// matching held emails are released oldest first.
 type ReleaseHeldMailParams struct {
 	IDs        []string           `json:"ids,omitempty"`
 	All        bool               `json:"all,omitempty"`
@@ -65,7 +66,9 @@ type ReleaseHeldMailParams struct {
 
 // DiscardHeldMailParams selects held customer emails to permanently discard
 // and records who authorized the discard and why. IDs and All are mutually
-// exclusive; filter fields require All.
+// exclusive; filter fields require All. Only rows in status='held' are
+// discarded; when Limit is positive with All, matching held emails are
+// discarded oldest first.
 type DiscardHeldMailParams struct {
 	IDs        []string           `json:"ids,omitempty"`
 	All        bool               `json:"all,omitempty"`

@@ -442,6 +442,8 @@ func TestReadonlyMessages(t *testing.T) {
 			"ID":       cust2.String(),
 			"Email":    "second-alpha@critical.invalid",
 		}, &cust2Tok)
+		require.NoError(t, w.alpha.Customers().Ensure(t.Context(), []billing.CustomerID{cust1, cust2}))
+		require.NoError(t, w.beta.Customers().Ensure(t.Context(), []billing.CustomerID{w.Merchants["beta"].CustomerID}))
 
 		database, err := producerDB(w.pool, w.schema)
 		require.NoError(t, err)
@@ -543,7 +545,7 @@ func TestReadonlyMessages(t *testing.T) {
 		require.NotEmpty(t, id1)
 		require.NotEmpty(t, id2)
 
-		cliListJSON := standaloneCLI(t, w, "merchant", "held-mail", "list", "--merchant", "alpha", "--format", "json")
+		cliListJSON := standaloneCLIStdout(t, w, "merchant", "held-mail", "list", "--merchant", "alpha", "--format", "json")
 		var cliPage heldPage
 		require.NoError(t, json.Unmarshal([]byte(cliListJSON), &cliPage))
 		require.Len(t, cliPage.Items, 2)
@@ -570,7 +572,7 @@ func TestReadonlyMessages(t *testing.T) {
 		require.Empty(t, sentEmails())
 
 		// 3. Discarding held mail #1 while readonly succeeds, records non-PII audit + outbox.error.
-		cliDiscardOut := standaloneCLI(t, w, "merchant", "held-mail", "discard",
+		cliDiscardOut := standaloneCLIStdout(t, w, "merchant", "held-mail", "discard",
 			"--merchant", "alpha", "--ids", id1, "--by", "ops-discard", "--reason", "stale dry-run notice", "--format", "json")
 		var discardRes struct {
 			Discarded int64 `json:"discarded"`
@@ -664,13 +666,22 @@ func TestReadonlyMessages(t *testing.T) {
 		})
 		require.NoError(t, err)
 		require.Len(t, changesPage.Items, 2)
-		releaseEntry := changesPage.Items[0]
+		byReason := make(map[string]billing.LogEntry, len(changesPage.Items))
+		for _, entry := range changesPage.Items {
+			require.NotNil(t, entry.Reason)
+			byReason[*entry.Reason] = entry
+		}
+		releaseEntry, ok := byReason["deliver after cutover"]
+		require.True(t, ok, "missing held_mail release audit entry")
 		require.Equal(t, billing.LogActionUpdate, releaseEntry.Action)
 		require.Equal(t, billing.LogActor("staff:ops-release"), releaseEntry.Actor)
 		require.Equal(t, billing.LogSourceAPI, releaseEntry.Source)
-		require.NotNil(t, releaseEntry.Reason)
-		require.Equal(t, "deliver after cutover", *releaseEntry.Reason)
 		require.NotContains(t, string(releaseEntry.Changes), "second-alpha@critical.invalid", "audit payload must carry no email PII")
+		discardAudit, ok := byReason["stale dry-run notice"]
+		require.True(t, ok, "missing held_mail discard audit entry")
+		require.Equal(t, billing.LogActionDelete, discardAudit.Action)
+		require.Equal(t, billing.LogActor("staff:ops-discard"), discardAudit.Actor)
+		require.Equal(t, billing.LogSourceCLI, discardAudit.Source)
 
 		ctrlAfterRelease, err := invoke[*ops.MerchantControls](t.Context(), w.alpha, "GetMerchantControls")
 		require.NoError(t, err)

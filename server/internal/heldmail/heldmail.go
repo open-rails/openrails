@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -288,7 +289,8 @@ func (s *Service) Release(ctx context.Context, merchantID billing.MerchantID, pa
 
 // Discard transitions matching held customer emails to discarded under any
 // write posture, recording who discarded them and why on each outbox row and in
-// merchant_config_changes.
+// merchant_config_changes. Only rows in status='held' are affected (queued rows
+// are never touched), and Limit discards oldest first.
 func (s *Service) Discard(ctx context.Context, merchantID billing.MerchantID, params MutationParams) (int64, error) {
 	if _, err := s.loadControls(ctx, merchantID); err != nil {
 		return 0, err
@@ -297,7 +299,7 @@ func (s *Service) Discard(ctx context.Context, merchantID billing.MerchantID, pa
 	if err != nil {
 		return 0, err
 	}
-	if s.pool == nil || s.outbox == nil {
+	if s.pool == nil {
 		return 0, nil
 	}
 	exists, err := s.outboxExists(ctx, s.pool)
@@ -305,80 +307,58 @@ func (s *Service) Discard(ctx context.Context, merchantID billing.MerchantID, pa
 		return 0, err
 	}
 	note := FormatDiscardNote(req.by, req.reason)
-	var affected int64
-	var discardErr error
-	if len(req.ids) > 0 {
-		affected, discardErr = s.outbox.Discard(ctx, merchantID.String(), req.ids, note)
-		discardErr = mapOutboxErr(discardErr)
-	} else {
-		affected, discardErr = s.discardFiltered(ctx, merchantID, req, note)
+	now := s.now().UTC().Truncate(time.Microsecond)
+	tbl := pgx.Identifier{s.schema, "outbox"}.Sanitize()
+	query, args := buildDiscardQuery(tbl, note, now, merchantID.String(), req)
+	tag, err := s.pool.Exec(ctx, query, args...)
+	if err != nil {
+		return 0, fmt.Errorf("heldmail: discard deliveries: %w", err)
 	}
+	affected := tag.RowsAffected()
 	if affected > 0 {
 		if err := s.recordAudit(ctx, merchantID, billing.LogActionDelete, "discard", affected, req); err != nil {
-			return affected, errors.Join(discardErr, err)
+			return affected, err
 		}
 	}
-	return affected, discardErr
+	return affected, nil
 }
 
-func (s *Service) discardFiltered(ctx context.Context, merchantID billing.MerchantID, req normalizedMutation, note string) (int64, error) {
-	scoped, err := s.outbox.ForScope(merchantID.String())
-	if err != nil {
-		return 0, mapOutboxErr(err)
+func buildDiscardQuery(tbl, note string, now time.Time, scope string, req normalizedMutation) (string, []any) {
+	if len(req.ids) > 0 {
+		query := fmt.Sprintf(`UPDATE %s SET status = 'discarded', due_at = NULL, error = $1, updated_at = $2
+WHERE scope = $3 AND id = ANY($4::uuid[]) AND status = 'held'`, tbl)
+		return query, []any{note, now, scope, req.ids}
 	}
-	var total int64
-	batch := make([]string, 0, outbox.MaxOperatorBatchSize)
-	remaining := req.limit
-	cursor := ""
-	flush := func() error {
-		if len(batch) == 0 {
-			return nil
-		}
-		n, err := s.outbox.Discard(ctx, merchantID.String(), batch, note)
-		total += n
-		batch = batch[:0]
-		return mapOutboxErr(err)
+	args := []any{note, now, scope}
+	arg := func(v any) string {
+		args = append(args, v)
+		return "$" + strconv.Itoa(len(args))
 	}
-	for {
-		pageLimit := maxListLimit
-		if req.limit > 0 && remaining < pageLimit {
-			pageLimit = remaining
-		}
-		page, err := scoped.ListDeliveries(ctx, outbox.ListDeliveriesOptions{
-			Status:   outbox.StatusHeld,
-			UserID:   req.userID,
-			Category: req.category,
-			Since:    req.since,
-			Before:   req.before,
-			Limit:    pageLimit,
-			Cursor:   cursor,
-		})
-		if err != nil {
-			return total, mapOutboxErr(err)
-		}
-		for _, rec := range page.Items {
-			batch = append(batch, rec.ID)
-			if req.limit > 0 {
-				remaining--
-			}
-			if len(batch) == outbox.MaxOperatorBatchSize {
-				if err := flush(); err != nil {
-					return total, err
-				}
-			}
-			if req.limit > 0 && remaining == 0 {
-				break
-			}
-		}
-		if !page.HasMore || (req.limit > 0 && remaining == 0) {
-			break
-		}
-		cursor = page.NextCursor
+	where := `scope = $3 AND status = 'held'`
+	if req.userID != "" {
+		where += ` AND user_id = ` + arg(req.userID)
 	}
-	if err := flush(); err != nil {
-		return total, err
+	if req.category != "" {
+		where += ` AND category = ` + arg(req.category)
 	}
-	return total, nil
+	if !req.since.IsZero() {
+		where += ` AND created_at >= ` + arg(req.since)
+	}
+	if !req.before.IsZero() {
+		where += ` AND created_at < ` + arg(req.before)
+	}
+	limitClause := ""
+	if req.limit > 0 {
+		limitClause = "\n\tLIMIT " + arg(req.limit)
+	}
+	query := fmt.Sprintf(`UPDATE %s SET status = 'discarded', due_at = NULL, error = $1, updated_at = $2
+WHERE (scope, id) IN (
+	SELECT scope, id FROM %s
+	WHERE %s
+	ORDER BY created_at ASC, id ASC%s
+	FOR UPDATE SKIP LOCKED
+)`, tbl, tbl, where, limitClause)
+	return query, args
 }
 
 func (s *Service) loadControls(ctx context.Context, merchantID billing.MerchantID) (controls.Controls, error) {
@@ -439,9 +419,7 @@ func (s *Service) recordAudit(ctx context.Context, merchantID billing.MerchantID
 	}
 	provenance := history.ProvenanceAt(ctx, s.now().UTC())
 	provenance.Actor = history.Staff(req.by)
-	if provenance.Source == billing.LogSourceJob {
-		provenance.Source = billing.LogSourceAPI
-	}
+	provenance.Source = normalizeAuditSource(provenance.Source)
 	provenance.Reason = req.reason
 	mctx := merchant.WithID(ctx, merchantID)
 	if err := s.db.MerchantTx(mctx, func(ctx context.Context, tx pgx.Tx) error {
@@ -480,7 +458,7 @@ type normalizedMutation struct {
 
 func validateListParams(params ListParams) (outbox.ListDeliveriesOptions, error) {
 	cat := strings.TrimSpace(params.Category)
-	if cat != "" && (len(cat) > maxCategoryBytes || strings.ContainsRune(cat, 0)) {
+	if cat != "" && (len(cat) > maxCategoryBytes || strings.ContainsRune(cat, 0) || !utf8.ValidString(cat)) {
 		return outbox.ListDeliveriesOptions{}, fmt.Errorf("%w: invalid category", billing.ErrInvalid)
 	}
 	var since, before time.Time
@@ -513,12 +491,12 @@ func validateListParams(params ListParams) (outbox.ListDeliveriesOptions, error)
 
 func validateMutationParams(params MutationParams) (normalizedMutation, error) {
 	by := strings.TrimSpace(params.By)
-	if by == "" || len(by) > maxByBytes || strings.ContainsRune(by, 0) {
-		return normalizedMutation{}, fmt.Errorf("%w: by is required (1-%d bytes)", billing.ErrInvalid, maxByBytes)
+	if by == "" || len(by) > maxByBytes || strings.ContainsRune(by, 0) || !utf8.ValidString(by) {
+		return normalizedMutation{}, fmt.Errorf("%w: by is required (1-%d valid UTF-8 bytes)", billing.ErrInvalid, maxByBytes)
 	}
 	reason := strings.TrimSpace(params.Reason)
-	if reason == "" || len(reason) > maxReasonBytes || strings.ContainsRune(reason, 0) {
-		return normalizedMutation{}, fmt.Errorf("%w: reason is required (1-%d bytes)", billing.ErrInvalid, maxReasonBytes)
+	if reason == "" || len(reason) > maxReasonBytes || strings.ContainsRune(reason, 0) || !utf8.ValidString(reason) {
+		return normalizedMutation{}, fmt.Errorf("%w: reason is required (1-%d valid UTF-8 bytes)", billing.ErrInvalid, maxReasonBytes)
 	}
 	hasIDs := len(params.IDs) > 0
 	if hasIDs && params.All {
@@ -562,7 +540,7 @@ func validateMutationParams(params MutationParams) (normalizedMutation, error) {
 		out.ids = ids
 		return out, nil
 	}
-	if cat != "" && (len(cat) > maxCategoryBytes || strings.ContainsRune(cat, 0)) {
+	if cat != "" && (len(cat) > maxCategoryBytes || strings.ContainsRune(cat, 0) || !utf8.ValidString(cat)) {
 		return normalizedMutation{}, fmt.Errorf("%w: invalid category", billing.ErrInvalid)
 	}
 	if !params.CustomerID.IsZero() {
@@ -631,6 +609,13 @@ func mapOutboxErr(err error) error {
 		return fmt.Errorf("%w: %w", billing.ErrInvalid, err)
 	}
 	return err
+}
+
+func normalizeAuditSource(src billing.LogSource) billing.LogSource {
+	if src == billing.LogSourceCLI || src == billing.LogSourceConsole {
+		return src
+	}
+	return billing.LogSourceAPI
 }
 
 func afterField(v any) history.FieldChange {

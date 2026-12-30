@@ -18,6 +18,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/history"
+	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/server/internal/hostconfig"
 )
 
@@ -72,10 +73,17 @@ func newBookCmd() *cobra.Command {
 			if hm, err := newCLIHeldMail(ctx, database); err == nil {
 				if rows, err := database.GenDirectory().ListMerchantControls(ctx); err == nil {
 					for _, row := range rows {
-						if writes, ok := controls.ParseMode(row.Writes); !ok || writes <= controls.ReadOnly {
+						mid := billing.MerchantID(row.MerchantID)
+						mctx := merchant.WithID(ctx, mid)
+						ctrl, err := controls.Load(mctx, database.Gen(mctx), mid.UUID())
+						if err != nil {
+							fmt.Fprintf(cmd.ErrOrStderr(), "warning: read controls for %s: %v\n", row.Slug, err)
 							continue
 						}
-						if sum, err := hm.Summary(ctx, billing.MerchantID(row.MerchantID)); err == nil && sum.Count > 0 {
+						if ctrl.Posture().ReadOnly() {
+							continue
+						}
+						if sum, err := hm.Summary(ctx, mid); err == nil && sum.Count > 0 {
 							printHeldMailOffer(cmd.OutOrStdout(), row.Slug, sum)
 						} else if err != nil {
 							fmt.Fprintf(cmd.ErrOrStderr(), "warning: check held mail for %s: %v\n", row.Slug, err)

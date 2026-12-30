@@ -86,6 +86,21 @@ func TestValidateMutationParams(t *testing.T) {
 			params:  MutationParams{All: true, Limit: -1, By: "ops", Reason: "cleanup"},
 			wantErr: true,
 		},
+		{
+			name:    "invalid utf8 in by",
+			params:  MutationParams{All: true, By: "ops\xff", Reason: "cleanup"},
+			wantErr: true,
+		},
+		{
+			name:    "invalid utf8 in reason",
+			params:  MutationParams{All: true, By: "ops", Reason: "bad\xfe"},
+			wantErr: true,
+		},
+		{
+			name:    "invalid utf8 in category",
+			params:  MutationParams{All: true, Category: "cat\xff", By: "ops", Reason: "cleanup"},
+			wantErr: true,
+		},
 	}
 
 	for _, tc := range tests {
@@ -130,12 +145,71 @@ func TestValidateListParams(t *testing.T) {
 	if _, err := validateListParams(ListParams{Since: now, Before: now.Add(-time.Second)}); !errors.Is(err, billing.ErrInvalid) {
 		t.Fatalf("inverted window err = %v, want ErrInvalid", err)
 	}
+	if _, err := validateListParams(ListParams{Category: "bad\xff"}); !errors.Is(err, billing.ErrInvalid) {
+		t.Fatalf("invalid utf8 category err = %v, want ErrInvalid", err)
+	}
 	opts, err := validateListParams(ListParams{Category: " openrails.payment_method_failed ", Limit: 50})
 	if err != nil {
 		t.Fatalf("valid list params err = %v", err)
 	}
 	if opts.Status != outbox.StatusHeld || opts.Category != "openrails.payment_method_failed" || opts.Limit != 50 {
 		t.Fatalf("unexpected opts: %+v", opts)
+	}
+}
+
+func TestBuildDiscardQuery(t *testing.T) {
+	now := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	since := now.Add(-time.Hour)
+	before := now
+	id := uuid.NewString()
+
+	qIDs, argsIDs := buildDiscardQuery(`"billing_messages"."outbox"`, "discarded by ops: stale", now, "m_1", normalizedMutation{
+		ids: []string{id},
+	})
+	if !strings.Contains(qIDs, "status = 'held'") || strings.Contains(qIDs, "queued") {
+		t.Fatalf("ids discard query must touch only held rows:\n%s", qIDs)
+	}
+	if len(argsIDs) != 4 {
+		t.Fatalf("ids discard args len = %d, want 4", len(argsIDs))
+	}
+
+	qAll, argsAll := buildDiscardQuery(`"billing_messages"."outbox"`, "discarded by ops: stale", now, "m_1", normalizedMutation{
+		all:      true,
+		userID:   uuid.NewString(),
+		category: "openrails.payment_method_failed",
+		since:    since,
+		before:   before,
+		limit:    10,
+	})
+	for _, want := range []string{
+		"status = 'held'",
+		"ORDER BY created_at ASC, id ASC",
+		"LIMIT $8",
+		"FOR UPDATE SKIP LOCKED",
+	} {
+		if !strings.Contains(qAll, want) {
+			t.Fatalf("filtered discard query missing %q:\n%s", want, qAll)
+		}
+	}
+	if strings.Contains(qAll, "queued") {
+		t.Fatalf("filtered discard query must never touch queued rows:\n%s", qAll)
+	}
+	if len(argsAll) != 8 {
+		t.Fatalf("filtered discard args len = %d, want 8", len(argsAll))
+	}
+}
+
+func TestNormalizeAuditSource(t *testing.T) {
+	if got := normalizeAuditSource(billing.LogSourceCLI); got != billing.LogSourceCLI {
+		t.Fatalf("CLI source = %q, want cli", got)
+	}
+	if got := normalizeAuditSource(billing.LogSourceConsole); got != billing.LogSourceConsole {
+		t.Fatalf("Console source = %q, want console", got)
+	}
+	for _, src := range []billing.LogSource{billing.LogSourceJob, billing.LogSourceCustomer, billing.LogSourceWebhook, billing.LogSourceAPI, ""} {
+		if got := normalizeAuditSource(src); got != billing.LogSourceAPI {
+			t.Fatalf("source %q normalized to %q, want api", src, got)
+		}
 	}
 }
 
