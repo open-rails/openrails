@@ -26,9 +26,27 @@ func hostCLIResult(t *testing.T, w *world, args ...string) (string, error) {
 	return string(output), err
 }
 
+func standaloneCLI(t *testing.T, w *standaloneWorld, args ...string) string {
+	t.Helper()
+	output, err := standaloneCLIResult(t, w, args...)
+	require.NoError(t, err, "trusted operator CLI: %s", output)
+	return output
+}
+
+func standaloneCLIResult(t *testing.T, w *standaloneWorld, args ...string) (string, error) {
+	t.Helper()
+	output, err := schemaCLICommand(t, w.schema, nil, args...).CombinedOutput()
+	return string(output), err
+}
+
 // hostCLICommand is the operator CLI on w's database, its configuration
 // extended by extra.
 func hostCLICommand(t *testing.T, w *world, extra map[string]any, args ...string) *exec.Cmd {
+	t.Helper()
+	return schemaCLICommand(t, w.schema, extra, args...)
+}
+
+func schemaCLICommand(t *testing.T, schema string, extra map[string]any, args ...string) *exec.Cmd {
 	t.Helper()
 	binary := os.Getenv("OPENRAILS_CRITICAL_CLI_BINARY")
 	require.NotEmpty(t, binary, "build server/cmd/openrails once and set OPENRAILS_CRITICAL_CLI_BINARY")
@@ -36,7 +54,7 @@ func hostCLICommand(t *testing.T, w *world, extra map[string]any, args ...string
 	require.NoError(t, err)
 	require.NotZero(t, info.Mode()&0111, "operator CLI must be executable")
 	config := filepath.Join(t.TempDir(), "config.yaml")
-	settings := map[string]any{"database": map[string]string{"url": os.Getenv("OPENRAILS_CRITICAL_DSN"), "schema": w.schema}, "public_url": "http://localhost:3053"}
+	settings := map[string]any{"database": map[string]string{"url": os.Getenv("OPENRAILS_CRITICAL_DSN"), "schema": schema}, "public_url": "http://localhost:3053"}
 	for key, value := range extra {
 		settings[key] = value
 	}

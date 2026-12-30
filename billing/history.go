@@ -90,6 +90,8 @@ const (
 	LogObjectShippingProvider LogObjectType = "shipping_provider"
 	// LogObjectShippingRate is one manual shipping rate: its object id is the rate's id (shr_<uuid>).
 	LogObjectShippingRate LogObjectType = "shipping_rate"
+	// LogObjectHeldMail is a merchant's held customer mail queue: its object id is the merchant's id.
+	LogObjectHeldMail LogObjectType = "held_mail"
 )
 
 // LogAction is what happened to the object.

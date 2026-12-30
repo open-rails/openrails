@@ -233,6 +233,23 @@ func hostCommand(t *testing.T, srv *server.Server, clock *clockwork.FakeClock, c
 		if err = json.Unmarshal(cmd.Body, &in); err == nil {
 			result, err = srv.WalletPaymentReceipt(t.Context(), mid, in.Invoice, in.Key)
 		}
+	case "held-mail-summary":
+		result, err = srv.GetHeldMailSummary(t.Context(), mid)
+	case "held-mail-list":
+		var p server.HeldMailListParams
+		if err = json.Unmarshal(cmd.Body, &p); err == nil {
+			result, err = srv.ListHeldMail(t.Context(), mid, p)
+		}
+	case "held-mail-release":
+		var p server.ReleaseHeldMailParams
+		if err = json.Unmarshal(cmd.Body, &p); err == nil {
+			result, err = srv.ReleaseHeldMail(t.Context(), mid, p)
+		}
+	case "held-mail-discard":
+		var p server.DiscardHeldMailParams
+		if err = json.Unmarshal(cmd.Body, &p); err == nil {
+			result, err = srv.DiscardHeldMail(t.Context(), mid, p)
+		}
 	case "unlock-admin":
 		err = srv.UnlockAdminLockout(t.Context(), cmd.ID)
 		result = err == nil

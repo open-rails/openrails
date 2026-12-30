@@ -56,7 +56,7 @@ func newStandaloneWorld(t *testing.T, configure ...func(map[string]any)) *standa
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		for _, name := range []string{schema + "_auth", schema + "_river", schema} {
+		for _, name := range []string{schema + "_messages", schema + "_auth", schema + "_river", schema} {
 			_, err := pool.Exec(ctx, "DROP SCHEMA IF EXISTS "+pgx.Identifier{name}.Sanitize()+" CASCADE")
 			require.NoError(t, err)
 		}

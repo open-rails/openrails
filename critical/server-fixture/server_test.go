@@ -34,6 +34,7 @@ import (
 	"github.com/open-rails/authkit/authtest"
 	"github.com/open-rails/authkit/iam"
 	"github.com/open-rails/authkit/keys"
+	"github.com/open-rails/helpers/message"
 	"github.com/open-rails/helpers/notify"
 	"github.com/open-rails/openrails"
 	"github.com/open-rails/openrails/billing"
@@ -77,7 +78,11 @@ type config struct {
 	// JSON line each, for one operator of every merchant. The server then
 	// runs its background work, which tells the inbox.
 	Notices string
-	At      time.Time
+	// Email is a file the server's direct-email sender appends every sent
+	// message to, one JSON line each. When set, the server wires Deps.Email
+	// and runs its background workers.
+	Email string
+	At    time.Time
 	// Units are the units every merchant declares: the parent's default.
 	Units []billing.PricingUnit
 }
@@ -158,6 +163,25 @@ func (n *noticeFile) Publish(_ context.Context, pubs []notify.Publication, _ ...
 }
 
 func (n *noticeFile) Withdraw(context.Context, []notify.Withdrawal, ...pgx.Tx) error { return nil }
+
+// emailFile records every direct email sent by the server as one JSON line.
+type emailFile struct {
+	path string
+	mu   sync.Mutex
+}
+
+func (e *emailFile) Send(_ context.Context, m message.Message) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	f, err := os.OpenFile(e.path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return json.NewEncoder(f).Encode(m)
+}
+
+func (e *emailFile) CheckHealth(context.Context) error { return nil }
 
 // declareUnits declares units in the merchant's configuration where it
 // lives, as its operator would: Vault's document, or else the file's. No edit
@@ -299,6 +323,10 @@ func TestServerFixture(t *testing.T) {
 	if cfg.ConsoleShell {
 		consoleAssets = fstest.MapFS{"index.html": &fstest.MapFile{Data: []byte(`<base href="/admin/">`)}}
 	}
+	var emailSender message.Sender
+	if cfg.Email != "" {
+		emailSender = &emailFile{path: cfg.Email}
+	}
 	srv, err := server.New(t.Context(), server.Config{
 		Engine: engineCfg,
 		// A hosted product's account policy: a host-owned consent scope and
@@ -318,7 +346,7 @@ func TestServerFixture(t *testing.T) {
 		},
 		AdminConsole:     server.AdminConsole{Disabled: !cfg.Console},
 		MerchantCreation: merchantCreation(cfg),
-	}, server.Deps{CustomerAdmissionPolicy: customerPolicy, Engine: engineDeps, ConsoleAssets: consoleAssets, Auth: authkit.Deps{Postgres: pool, KeySource: keys.Static{Signing: []keys.Signer{signer}, TOTP: totpKey}}})
+	}, server.Deps{CustomerAdmissionPolicy: customerPolicy, Email: emailSender, Engine: engineDeps, ConsoleAssets: consoleAssets, Auth: authkit.Deps{Postgres: pool, KeySource: keys.Static{Signing: []keys.Signer{signer}, TOTP: totpKey}}})
 	require.NoError(t, err)
 	defer srv.Close(context.Background())
 	started := false
@@ -328,7 +356,7 @@ func TestServerFixture(t *testing.T) {
 			started = true
 		}
 	}
-	if cfg.Notices != "" {
+	if cfg.Notices != "" || cfg.Email != "" {
 		start()
 	}
 	handler := srv.Handler()

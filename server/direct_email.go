@@ -16,6 +16,7 @@ import (
 	hnotify "github.com/open-rails/helpers/notify"
 	"github.com/open-rails/user-intelligence/inbox"
 	uinotify "github.com/open-rails/user-intelligence/notify"
+	notifypg "github.com/open-rails/user-intelligence/notify/postgres"
 	"github.com/open-rails/user-intelligence/outbox"
 
 	"github.com/open-rails/openrails/billing"
@@ -66,6 +67,7 @@ func (s *Server) initDirectEmail(ctx context.Context, pool, readPool *pgxpool.Po
 		}
 		s.directEmailOutbox = ob
 		s.directEmailPool = pool
+		s.directEmailReadPool = readPool
 		return nil
 	}
 	de, err := inbox.NewDirectEmail(inbox.DirectEmailConfig{
@@ -102,6 +104,7 @@ func (s *Server) initDirectEmail(ctx context.Context, pool, readPool *pgxpool.Po
 	s.directEmail = de
 	s.directEmailOutbox = de.Outbox()
 	s.directEmailPool = pool
+	s.directEmailReadPool = readPool
 	deployInbox, err := inbox.New(inbox.Config{
 		Pool:     pool,
 		ReadPool: readPool,
@@ -131,32 +134,69 @@ func (s *Server) initDirectEmail(ctx context.Context, pool, readPool *pgxpool.Po
 	return nil
 }
 
-// eraseDirectEmailCustomer deletes all direct-email outbox records (queued,
-// held, sent, failed, and suppressions) for (mid, customerID) in
-// <schema>_messages.outbox. When Deps.Email is nil, it still erases historical
-// rows if the outbox table exists from an earlier configuration.
+// eraseDirectEmailCustomer atomically deletes every direct-email notification
+// and outbox record (queued, held, sent, failed, and suppressions) for
+// (mid, customerID) in <schema>_messages and stamps
+// notification_recipients.erased_at to fence late publications. Never calls
+// Inbox.EraseUserTx because DirectEmail.Migrate does not create feedback.
+// When Deps.Email is nil, it still erases historical rows in any table that
+// exists from an earlier configuration.
 func (s *Server) eraseDirectEmailCustomer(ctx context.Context, mid billing.MerchantID, customerID billing.CustomerID) error {
-	if s == nil || s.directEmailOutbox == nil || mid.IsZero() || customerID.IsZero() {
+	if s == nil || s.directEmailPool == nil || mid.IsZero() || customerID.IsZero() {
 		return nil
 	}
-	if s.directEmail == nil && s.directEmailPool != nil {
-		var exists bool
-		table := pgx.Identifier{directEmailSchema(&s.cfg.Engine), "outbox"}.Sanitize()
-		if err := s.directEmailPool.QueryRow(ctx, `SELECT to_regclass($1) IS NOT NULL`, table).Scan(&exists); err != nil {
-			return fmt.Errorf("server: check direct email outbox: %w", err)
+	schema := directEmailSchema(&s.cfg.Engine)
+	hasOutbox := s.directEmailOutbox != nil
+	hasNotifications := s.directEmail != nil
+	if s.directEmail == nil {
+		var err error
+		if hasOutbox {
+			hasOutbox, err = directEmailTableExists(ctx, s.directEmailPool, schema, "outbox")
+			if err != nil {
+				return fmt.Errorf("server: check direct email outbox: %w", err)
+			}
 		}
-		if !exists {
+		hasNotifications, err = directEmailTableExists(ctx, s.directEmailPool, schema, "notifications")
+		if err != nil {
+			return fmt.Errorf("server: check direct email notifications: %w", err)
+		}
+		if !hasOutbox && !hasNotifications {
 			return nil
 		}
 	}
-	scoped, err := s.directEmailOutbox.ForScope(mid.String())
-	if err != nil {
-		return fmt.Errorf("server: scope direct email outbox: %w", err)
+	var notifyStore *notifypg.Store
+	if hasNotifications {
+		var err error
+		notifyStore, err = notifypg.New(s.directEmailPool, notifypg.Config{
+			Schema: schema,
+			Scope:  mid.String(),
+		})
+		if err != nil {
+			return fmt.Errorf("server: init direct email notification store: %w", err)
+		}
 	}
-	if err := scoped.EraseUser(ctx, customerID.String()); err != nil {
-		return fmt.Errorf("server: erase direct email outbox: %w", err)
+	return pgx.BeginFunc(ctx, s.directEmailPool, func(tx pgx.Tx) error {
+		if notifyStore != nil {
+			if err := notifyStore.EraseRecipientTx(ctx, tx, uinotify.User(customerID.String())); err != nil {
+				return fmt.Errorf("server: erase direct email notifications: %w", err)
+			}
+		}
+		if hasOutbox && s.directEmailOutbox != nil {
+			if err := s.directEmailOutbox.EraseUserTx(ctx, tx, mid.String(), customerID.String()); err != nil {
+				return fmt.Errorf("server: erase direct email outbox: %w", err)
+			}
+		}
+		return nil
+	})
+}
+
+func directEmailTableExists(ctx context.Context, pool *pgxpool.Pool, schema, table string) (bool, error) {
+	var exists bool
+	qualified := pgx.Identifier{schema, table}.Sanitize()
+	if err := pool.QueryRow(ctx, `SELECT to_regclass($1) IS NOT NULL`, qualified).Scan(&exists); err != nil {
+		return false, err
 	}
-	return nil
+	return exists, nil
 }
 
 func (s *Server) startDirectEmail() {

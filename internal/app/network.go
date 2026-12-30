@@ -93,3 +93,29 @@ func (r *Runtime) OnCustomerErased(ctx context.Context, merchantID billing.Merch
 	}
 	return errors.Join(errs...)
 }
+
+// SetHeldMailCounter registers a hook that reports how many customer emails
+// remain held for a merchant in an external delivery outbox.
+func (r *Runtime) SetHeldMailCounter(fn func(context.Context, billing.MerchantID) (int64, error)) {
+	if r == nil {
+		return
+	}
+	r.heldMailCounterMu.Lock()
+	r.heldMailCounter = fn
+	r.heldMailCounterMu.Unlock()
+}
+
+// HeldMailCount reports how many customer emails remain held for merchantID,
+// returning 0 when no counter is registered.
+func (r *Runtime) HeldMailCount(ctx context.Context, merchantID billing.MerchantID) (int64, error) {
+	if r == nil || merchantID.IsZero() {
+		return 0, nil
+	}
+	r.heldMailCounterMu.RLock()
+	fn := r.heldMailCounter
+	r.heldMailCounterMu.RUnlock()
+	if fn == nil {
+		return 0, nil
+	}
+	return fn(ctx, merchantID)
+}
