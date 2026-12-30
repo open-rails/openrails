@@ -43,6 +43,9 @@ type MerchantControls struct {
 	ChangedBy *string    `json:"changed_by"`
 	Reason    *string    `json:"reason"`
 	ChangedAt *time.Time `json:"changed_at"`
+	// HeldMailCount is how many customer emails remain held from read-only
+	// mode awaiting operator release or discard.
+	HeldMailCount int64 `json:"held_mail_count,omitempty"`
 }
 
 // UpdateMerchantControlsParams changes a merchant's controls; an omitted

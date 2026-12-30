@@ -788,7 +788,7 @@ Change them with the CLI, the console (Settings, PSPs: root or the merchant's ow
 | usage-invoice collection, Solana pulls | yes | no | no |
 | `catalog apply` publishing a recurring Solana plan | yes | binds an existing plan, else refuses the price | as `limited` |
 | `catalog apply` local changes, provider reads, webhooks | yes | yes | yes |
-| customer emails | sent | sent | end `readonly`: never sent, then or once writes change |
+| customer emails | sent | sent | one-time receipts are not queued; ongoing notices wait held in User Intelligence's outbox and are never sent automatically once writes rise ([held customer mail](#held-customer-mail)) |
 
 `limited` stops what the system initiates against external PSPs — engine renewals, dunning retries, NMI recurring recovery, scheduled usage collection, Solana renewal pulls, and provider cancels — while letting customers check out, pay, and cancel. `readonly` stops the wire, enforced in each rail's transport and custodian client: no NMI, Stripe, Basis Theory or HyperSwitch write is sent, no Solana cranker signs and no CCBill FlexForm link is made. Verified local state convergence — ending a subscription and revoking local access once OpenRails has verified from the PSP that the subscription should end (such as absent from an exhaustive roster, unpaid past cutoff, or local dunning expiry) — executes immediately under any `writes` posture, protected by the roster plausibility breaker and stale-record checks; when an ending also requires stopping a live provider schedule, only the external provider cancel/delete is staged in `billing.actions` and held by `writes` / `destructive_armed`. A parked intent is not retried: raising the writes (`openrails merchant writes`, or `openrails book arm` for a copy) wakes it in the same commit, and otherwise the gate looks again a day later. The log says once per merchant how many wait. Verified receipt recovery and incident notices run under every setting. Every subscription has one collector, fixed when it is created or imported: `engine` (OpenRails charges a saved card or pulls on chain, and retries declines), `nmi_schedule` (NMI charges, OpenRails retries) or `provider` (Stripe or CCBill charge and retry). Configuration never moves a subscription to another collector.
 
@@ -833,6 +833,18 @@ Operators act directly on individual items via `POST /v1/pending-actions/approve
 - **Discard** (`POST /v1/pending-actions/discard`): works under any write posture (including `readonly`) to permanently discard unsubmitted staged actions (including held charges before execution binds `payment_collections`), and suppresses re-staging on subsequent worker passes.
 
 Reading pending actions needs `merchant:pending-actions:read`; approving and discarding need `merchant:pending-actions:manage` (or their `root:` twins); the merchant's owner holds them.
+
+### Held customer mail
+
+Customer emails queued through the server's built-in direct-email channel while a merchant is read-only (or while the billing book is disarmed) stay held in User Intelligence's outbox and are never sent automatically when writes are raised. Raising writes via `openrails merchant writes` or arming a copy via `openrails book arm` reports any held count and age span and offers the commands below; `GET /v1/controls` (`held_mail_count`) and the console's **Provider access** card report the same count.
+
+```sh
+openrails merchant held-mail list --merchant shop [--customer ID] [--category CAT] [--since RFC3339] [--before RFC3339] [--limit N] [--cursor CUR] [--format table|json]
+openrails merchant held-mail release --merchant shop (--ids id1,id2 | --all [--customer ID] [--category CAT] [--since RFC3339] [--before RFC3339] [--limit N]) --by you --reason "..." [--format table|json]
+openrails merchant held-mail discard --merchant shop (--ids id1,id2 | --all [--customer ID] [--category CAT] [--since RFC3339] [--before RFC3339] [--limit N]) --by you --reason "..." [--format table|json]
+```
+
+`openrails merchant held-mail` lists and discards under any posture, including `readonly`; `release` is refused while the merchant is `readonly` or the book is disarmed. `--ids` and `--all` are mutually exclusive, filter flags require `--all`, and both `release` and `discard` require `--by` and `--reason`. Every release or discard that affects rows writes a `held_mail` entry to `GET /v1/changes` carrying who acted, why, and non-PII counts and selectors (never email addresses or message bodies); discarding also stamps the operator and reason on each outbox row. Hosted products built on `server.Server` call `GetHeldMailSummary`, `ListHeldMail`, `ReleaseHeldMail`, and `DiscardHeldMail` directly.
 
 ## Destructive-action breaker
 
@@ -1114,6 +1126,7 @@ the merchant the token is bound to.
 | `openrails merchants list`, `merchants get`, `merchants create`, `merchants rename`, `merchants delete`, `merchants restore` | the merchant directory; delete is soft, a renamed merchant answers only at its new name |
 | `openrails merchant controls`, `merchant writes`, `merchant destructive` | a merchant's controls ([merchant controls](#merchant-controls)) |
 | `openrails merchant pending-actions` | inspect, approve, or discard staged pending actions ([pending actions](#pending-actions)) |
+| `openrails merchant held-mail` (`merchant held-mail list`, `merchant held-mail release`, `merchant held-mail discard`) | inspect, release, or discard customer emails held from read-only mode ([held customer mail](#held-customer-mail)) |
 | `openrails merchant purge` | record a purge inventory, or with it typed back delete the merchant permanently |
 | `openrails book status`, `openrails book arm --by NAME` | the book identity |
 | `openrails usage attach` | record the configured ClickHouse as the event store in place of a lost one; usage the lost one held and no posting took is lost with it |

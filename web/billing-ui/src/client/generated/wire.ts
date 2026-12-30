@@ -2218,7 +2218,7 @@ export type LogEntry = {
   occurred_at: string
   actor: "file" | "system" | "vault"
   source: "api" | "catalog_apply" | "cli" | "console" | "customer" | "job" | "provider_read" | "reload" | "webhook"
-  object_type: "allowance" | "controls" | "custodian" | "customer" | "grant" | "merchant" | "messages" | "meter" | "price" | "product" | "psp" | "shipping_provider" | "shipping_rate" | "tax_provider"
+  object_type: "allowance" | "controls" | "custodian" | "customer" | "grant" | "held_mail" | "merchant" | "messages" | "meter" | "price" | "product" | "psp" | "shipping_provider" | "shipping_rate" | "tax_provider"
   object_id: string
   action: "archive" | "create" | "delete" | "key_add" | "key_remove" | "key_rename" | "move" | "unarchive" | "update"
   changes: unknown | null
@@ -2339,6 +2339,7 @@ export type MerchantControls = {
   changed_by: string | null
   reason: string | null
   changed_at: string | null
+  held_mail_count?: number
 }
 
 export type MerchantProfile = {

@@ -18,6 +18,7 @@ import (
 	"github.com/open-rails/openrails/internal/db"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/history"
+	"github.com/open-rails/openrails/internal/merchant"
 	"github.com/open-rails/openrails/server/internal/hostconfig"
 )
 
@@ -69,6 +70,27 @@ func newBookCmd() *cobra.Command {
 				return err
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "armed by %s\n", strings.TrimSpace(by))
+			if hm, err := newCLIHeldMail(ctx, database); err == nil {
+				if rows, err := database.GenDirectory().ListMerchantControls(ctx); err == nil {
+					for _, row := range rows {
+						mid := billing.MerchantID(row.MerchantID)
+						mctx := merchant.WithID(ctx, mid)
+						ctrl, err := controls.Load(mctx, database.Gen(mctx), mid.UUID())
+						if err != nil {
+							fmt.Fprintf(cmd.ErrOrStderr(), "warning: read controls for %s: %v\n", row.Slug, err)
+							continue
+						}
+						if ctrl.Posture().ReadOnly() {
+							continue
+						}
+						if sum, err := hm.Summary(ctx, mid); err == nil && sum.Count > 0 {
+							printHeldMailOffer(cmd.OutOrStdout(), row.Slug, sum)
+						} else if err != nil {
+							fmt.Fprintf(cmd.ErrOrStderr(), "warning: check held mail for %s: %v\n", row.Slug, err)
+						}
+					}
+				}
+			}
 			return nil
 		},
 	}
@@ -84,7 +106,7 @@ func newMerchantCmd() *cobra.Command {
 	readonly, limited, full := controls.ReadOnly, controls.Limited, controls.Full
 	armed, disarmed := true, false
 	file, dashboard := billing.CatalogSourceFile, billing.CatalogSourceDashboard
-	cmd.AddCommand(newMerchantPurgeCmd(), newMerchantControlsCmd(), newMerchantPendingActionsCmd(),
+	cmd.AddCommand(newMerchantPurgeCmd(), newMerchantControlsCmd(), newMerchantPendingActionsCmd(), newMerchantHeldMailCmd(),
 		controlCmd("writes full|limited|readonly", "Set how much OpenRails writes to a merchant's providers",
 			"full writes everything, charges, refunds and cancellations included; limited holds what the system initiates "+
 				"(renewals, retries, scheduled collections, and proactive deletes) while customer checkouts, payments, and "+
@@ -177,6 +199,15 @@ func controlCmd(use, short, long string, values map[string]controls.Change) *cob
 					state = "changed by " + by
 				}
 				fmt.Fprintf(out, "merchant %s: writes %s, destructive %s, catalog from %s (%s)\n", row.Slug, after.Writes, armedWord(after.DestructiveArmed), after.CatalogSource, state)
+				if change.Writes != nil && *change.Writes > controls.ReadOnly && !after.Posture().ReadOnly() {
+					if hm, err := newCLIHeldMail(ctx, database); err == nil {
+						if sum, err := hm.Summary(ctx, billing.MerchantID(row.MerchantID)); err == nil && sum.Count > 0 {
+							printHeldMailOffer(out, row.Slug, sum)
+						} else if err != nil {
+							fmt.Fprintf(cmd.ErrOrStderr(), "warning: check held mail for %s: %v\n", row.Slug, err)
+						}
+					}
+				}
 			}
 			return nil
 		},

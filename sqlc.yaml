@@ -32,6 +32,7 @@ sql:
       - "internal/migrate/postgres/0027_merchant_provision_claim.up.sql"
       - "internal/migrate/postgres/0028_price_migration_item_cadence_blocked.up.sql"
       - "internal/migrate/postgres/0029_inline_derive_invoice_line_end.up.sql"
+      - "internal/migrate/postgres/0030_held_mail_history.up.sql"
     database:
       uri: "${SQLC_DATABASE_URL}"
     rules:

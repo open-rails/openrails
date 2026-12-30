@@ -85,6 +85,24 @@ export function ControlsCard() {
           provider whatever writes say, until an operator arms it.
         </p>
       )}
+      {(c.held_mail_count ?? 0) > 0 && (
+        <p
+          className="rounded-md border bg-muted/50 p-3 text-sm text-muted-foreground"
+          data-testid="provider-access-held-mail"
+        >
+          {c.held_mail_count}{" "}
+          {c.held_mail_count === 1
+            ? "customer email remains"
+            : "customer emails remain"}{" "}
+          held from read-only mode and{" "}
+          {c.held_mail_count === 1 ? "was" : "were"} not sent automatically.
+          Inspect, release, or discard with{" "}
+          <code className="font-mono text-xs">
+            openrails merchant held-mail
+          </code>
+          .
+        </p>
+      )}
       {c.changed_at && (
         <p className="text-xs text-muted-foreground">
           Last changed {formatDate(c.changed_at)}

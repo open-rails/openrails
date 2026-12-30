@@ -212,10 +212,11 @@ type Server struct {
 	pool              *pgxpool.Pool
 	cp                *controlplane.ControlPlane
 	surface           *httpserver.Server
-	directEmail       *inbox.DirectEmail
-	directEmailOutbox *outbox.Outbox
-	directEmailPool   *pgxpool.Pool
-	deploymentPub     hnotify.Publisher
+	directEmail         *inbox.DirectEmail
+	directEmailOutbox   *outbox.Outbox
+	directEmailPool     *pgxpool.Pool
+	directEmailReadPool *pgxpool.Pool
+	deploymentPub       hnotify.Publisher
 
 	directEmailMu   sync.Mutex
 	directEmailStop context.CancelFunc
@@ -364,6 +365,7 @@ func New(ctx context.Context, cfg Config, deps Deps) (*Server, error) {
 		return fail(fmt.Errorf("server: direct email: %w", err))
 	}
 	s.graph.Runtime.AddCustomerErasedHook(s.eraseDirectEmailCustomer)
+	s.graph.Runtime.SetHeldMailCounter(s.heldMailCount)
 	consoleAssets := deps.ConsoleAssets
 	if consoleEnabled && consoleAssets == nil {
 		consoleAssets = console.FS()

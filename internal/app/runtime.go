@@ -367,6 +367,9 @@ type Runtime struct {
 	// customerErasureHooks run after a merchant customer is erased.
 	customerErasureMu    sync.RWMutex
 	customerErasureHooks []func(context.Context, billing.MerchantID, billing.CustomerID) error
+	// heldMailCounter reports how many customer emails remain held for a merchant.
+	heldMailCounterMu sync.RWMutex
+	heldMailCounter   func(context.Context, billing.MerchantID) (int64, error)
 }
 
 // MerchantConfigManageable reports whether merchant configuration can change at

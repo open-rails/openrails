@@ -24,7 +24,7 @@ func (s *Service) MerchantControls(ctx context.Context) (*ops.MerchantControls, 
 	if err != nil {
 		return nil, fmt.Errorf("read merchant controls: %w", err)
 	}
-	return merchantControlsView(c), nil
+	return s.merchantControlsView(ctx, mid, c), nil
 }
 
 // UpdateMerchantControls changes the controls params names at once and
@@ -72,7 +72,7 @@ func (s *Service) UpdateMerchantControls(ctx context.Context, params ops.UpdateM
 	if err != nil {
 		return nil, fmt.Errorf("change merchant controls: %w", err)
 	}
-	return merchantControlsView(after), nil
+	return s.merchantControlsView(ctx, mid, after), nil
 }
 
 func (s *Service) controlsMerchant(ctx context.Context) (billing.MerchantID, error) {
@@ -82,7 +82,7 @@ func (s *Service) controlsMerchant(ctx context.Context) (billing.MerchantID, err
 	return merchant.Require(ctx)
 }
 
-func merchantControlsView(c controls.Controls) *ops.MerchantControls {
+func (s *Service) merchantControlsView(ctx context.Context, mid billing.MerchantID, c controls.Controls) *ops.MerchantControls {
 	out := &ops.MerchantControls{
 		Writes: ops.ProviderWrites(c.Writes.String()), DestructiveArmed: c.DestructiveArmed,
 		CatalogSource: c.CatalogSource, BookArmed: c.BookArmed, FirstPullCompletedAt: c.FirstPullCompletedAt,
@@ -90,6 +90,13 @@ func merchantControlsView(c controls.Controls) *ops.MerchantControls {
 	if c.ChangedBy != "" {
 		by, reason, at := c.ChangedBy, c.Reason, c.ChangedAt
 		out.ChangedBy, out.Reason, out.ChangedAt = &by, &reason, &at
+	}
+	if s.rt != nil {
+		if count, err := s.rt.HeldMailCount(ctx, mid); err == nil {
+			out.HeldMailCount = count
+		} else if s.Log != nil {
+			s.Log.WarnContext(ctx, "controls: count held mail failed", "merchant_id", mid.String(), "error", err)
+		}
 	}
 	return out
 }

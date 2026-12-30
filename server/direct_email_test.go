@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -9,12 +10,16 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jonboulle/clockwork"
 	"github.com/open-rails/helpers/message"
+	hnotify "github.com/open-rails/helpers/notify"
+	uinotify "github.com/open-rails/user-intelligence/notify"
+	notifypg "github.com/open-rails/user-intelligence/notify/postgres"
 	"github.com/open-rails/user-intelligence/outbox"
 
 	"github.com/open-rails/openrails/billing"
@@ -153,6 +158,27 @@ func TestDirectEmailRuntimeCustomerErasedHook(t *testing.T) {
 	}
 }
 
+func TestRuntimeHeldMailCounter(t *testing.T) {
+	rt := &app.Runtime{}
+	mid := billing.MerchantID(uuid.New())
+
+	if n, err := rt.HeldMailCount(context.Background(), mid); err != nil || n != 0 {
+		t.Fatalf("HeldMailCount(unset) = (%d, %v), want (0, nil)", n, err)
+	}
+	rt.SetHeldMailCounter(func(_ context.Context, got billing.MerchantID) (int64, error) {
+		if got != mid {
+			return 0, fmt.Errorf("unexpected merchant %v", got)
+		}
+		return 7, nil
+	})
+	if n, err := rt.HeldMailCount(context.Background(), billing.MerchantID{}); err != nil || n != 0 {
+		t.Fatalf("HeldMailCount(zero) = (%d, %v), want (0, nil)", n, err)
+	}
+	if n, err := rt.HeldMailCount(context.Background(), mid); err != nil || n != 7 {
+		t.Fatalf("HeldMailCount = (%d, %v), want (7, nil)", n, err)
+	}
+}
+
 func TestDirectEmailEraseCustomerHistoricalRows(t *testing.T) {
 	dsn := strings.TrimSpace(os.Getenv("OPENRAILS_TEST_DB_URL"))
 	if dsn == "" {
@@ -254,11 +280,59 @@ func TestDirectEmailEraseCustomerHistoricalRows(t *testing.T) {
 		}
 		return n
 	}
+	countNotifications := func(mid billing.MerchantID) int {
+		t.Helper()
+		tbl := pgx.Identifier{msgSchema, "notifications"}.Sanitize()
+		var n int
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM `+tbl+` WHERE scope=$1 AND audience='user' AND recipient=$2`, mid.String(), sharedCust.String()).Scan(&n); err != nil {
+			t.Fatalf("count notifications rows: %v", err)
+		}
+		return n
+	}
+	recipientErased := func(mid billing.MerchantID) bool {
+		t.Helper()
+		tbl := pgx.Identifier{msgSchema, "notification_recipients"}.Sanitize()
+		var erased bool
+		err := pool.QueryRow(ctx, `SELECT erased_at IS NOT NULL FROM `+tbl+` WHERE scope=$1 AND audience='user' AND recipient=$2`, mid.String(), sharedCust.String()).Scan(&erased)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false
+		}
+		if err != nil {
+			t.Fatalf("check recipient erased_at: %v", err)
+		}
+		return erased
+	}
+	publishNotice := func(mid billing.MerchantID, id string, seq int64) {
+		t.Helper()
+		store, err := notifypg.New(pool, notifypg.Config{Schema: msgSchema, Scope: mid.String()})
+		if err != nil {
+			t.Fatalf("notifypg.New: %v", err)
+		}
+		pub, err := store.Publisher(uinotify.Producer{
+			Origin:     uinotify.OriginScope{System: "openrails", Scope: mid.String()},
+			Visibility: uinotify.VisibilityTenant,
+		})
+		if err != nil {
+			t.Fatalf("store.Publisher: %v", err)
+		}
+		if err := pub.Publish(ctx, []hnotify.Publication{{
+			RecipientID: sharedCust.String(),
+			ID:          mid.String() + ":" + id,
+			Sequence:    seq,
+			Kind:        "openrails.one_off_purchase_completed",
+			Data:        json.RawMessage(`{"title":"Receipt","body":"Paid"}`),
+			CreatedAt:   time.Now().UTC(),
+		}}); err != nil {
+			t.Fatalf("Publish(%s): %v", id, err)
+		}
+	}
 
 	queueAndSetStatus(merchantA, "a-sent", "sent")
 	queueAndSetStatus(merchantA, "a-failed", "failed")
 	queueAndSetStatus(merchantB, "b-sent", "sent")
 	queueAndSetStatus(merchantB, "b-failed", "failed")
+	publishNotice(merchantA, "event:old-a", 100)
+	publishNotice(merchantB, "event:old-b", 100)
 
 	if got := countRows(merchantA); got != 2 {
 		t.Fatalf("merchantA outbox rows = %d, want 2", got)
@@ -266,19 +340,44 @@ func TestDirectEmailEraseCustomerHistoricalRows(t *testing.T) {
 	if got := countRows(merchantB); got != 2 {
 		t.Fatalf("merchantB outbox rows = %d, want 2", got)
 	}
+	if got := countNotifications(merchantA); got != 1 {
+		t.Fatalf("merchantA notifications rows = %d, want 1", got)
+	}
+	if got := countNotifications(merchantB); got != 1 {
+		t.Fatalf("merchantB notifications rows = %d, want 1", got)
+	}
 
-	// Erasure on merchantA via Runtime.OnCustomerErased deletes merchantA's sent/failed rows and spares merchantB.
+	// Erasure on merchantA via Runtime.OnCustomerErased deletes merchantA's outbox and
+	// notifications rows, stamps erased_at to fence late publishes, and spares merchantB.
 	if err := rt.OnCustomerErased(ctx, merchantA, sharedCust); err != nil {
 		t.Fatalf("OnCustomerErased(merchantA): %v", err)
 	}
 	if got := countRows(merchantA); got != 0 {
 		t.Fatalf("merchantA outbox rows after erasure = %d, want 0", got)
 	}
+	if got := countNotifications(merchantA); got != 0 {
+		t.Fatalf("merchantA notifications rows after erasure = %d, want 0", got)
+	}
+	if !recipientErased(merchantA) {
+		t.Fatal("merchantA notification_recipients.erased_at not stamped")
+	}
+	// Late publication for erased customer on merchantA is fenced and drops cleanly.
+	publishNotice(merchantA, "event:late-a", 200)
+	if got := countNotifications(merchantA); got != 0 {
+		t.Fatalf("merchantA notifications rows after fenced late publish = %d, want 0", got)
+	}
 	if got := countRows(merchantB); got != 2 {
 		t.Fatalf("merchantB outbox rows after merchantA erasure = %d, want 2", got)
 	}
+	if got := countNotifications(merchantB); got != 1 {
+		t.Fatalf("merchantB notifications rows after merchantA erasure = %d, want 1", got)
+	}
+	if recipientErased(merchantB) {
+		t.Fatal("merchantB notification_recipients.erased_at must stay NULL")
+	}
 
-	// 3. After SMTP sender is removed (Deps.Email == nil), erasure-only handle still cleans merchantB's historical rows.
+	// 3. After SMTP sender is removed (Deps.Email == nil), erasure-only handle still cleans
+	// merchantB's historical outbox and notifications rows and stamps erased_at.
 	rtNoMail := &app.Runtime{Clock: clockwork.NewFakeClock()}
 	srvNoMail := &Server{
 		cfg:   Config{Engine: embedded.Config{Database: billing.DatabaseConfig{Schema: baseSchema}}},
@@ -298,6 +397,12 @@ func TestDirectEmailEraseCustomerHistoricalRows(t *testing.T) {
 	}
 	if got := countRows(merchantB); got != 0 {
 		t.Fatalf("merchantB outbox rows after nil-sender erasure = %d, want 0", got)
+	}
+	if got := countNotifications(merchantB); got != 0 {
+		t.Fatalf("merchantB notifications rows after nil-sender erasure = %d, want 0", got)
+	}
+	if !recipientErased(merchantB) {
+		t.Fatal("merchantB notification_recipients.erased_at not stamped after nil-sender erasure")
 	}
 }
 

@@ -19709,6 +19709,7 @@
                 "custodian",
                 "customer",
                 "grant",
+                "held_mail",
                 "merchant",
                 "messages",
                 "meter",
@@ -35339,6 +35340,7 @@
               "custodian",
               "customer",
               "grant",
+              "held_mail",
               "merchant",
               "messages",
               "meter",
@@ -36085,6 +36087,9 @@
                 "type": "null"
               }
             ]
+          },
+          "held_mail_count": {
+            "type": "integer"
           }
         },
         "required": [

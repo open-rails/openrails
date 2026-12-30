@@ -837,6 +837,7 @@ pkg openrails/billing, const LogObjectControls LogObjectType = "controls"
 pkg openrails/billing, const LogObjectCustodian LogObjectType = "custodian"
 pkg openrails/billing, const LogObjectCustomer LogObjectType = "customer"
 pkg openrails/billing, const LogObjectGrant LogObjectType = "grant"
+pkg openrails/billing, const LogObjectHeldMail LogObjectType = "held_mail"
 pkg openrails/billing, const LogObjectMerchant LogObjectType = "merchant"
 pkg openrails/billing, const LogObjectMessages LogObjectType = "messages"
 pkg openrails/billing, const LogObjectMeter LogObjectType = "meter"
@@ -6520,6 +6521,7 @@ pkg openrails/billing/ops, type MerchantControls struct, ChangedAt *time.Time `j
 pkg openrails/billing/ops, type MerchantControls struct, ChangedBy *string `json:"changed_by"`
 pkg openrails/billing/ops, type MerchantControls struct, DestructiveArmed bool `json:"destructive_armed"`
 pkg openrails/billing/ops, type MerchantControls struct, FirstPullCompletedAt *time.Time `json:"first_pull_completed_at"`
+pkg openrails/billing/ops, type MerchantControls struct, HeldMailCount int64 `json:"held_mail_count,omitempty"`
 pkg openrails/billing/ops, type MerchantControls struct, Reason *string `json:"reason"`
 pkg openrails/billing/ops, type MerchantControls struct, Writes ProviderWrites `json:"writes"`
 pkg openrails/billing/ops, type ProviderWrites string
@@ -7380,14 +7382,17 @@ pkg openrails/server, method (*Server) CreatePSP(context.Context, billing.Mercha
 pkg openrails/server, method (*Server) DeleteMerchant(context.Context, billing.MerchantID) (*billing.Merchant, error)
 pkg openrails/server, method (*Server) DeleteUnusedMerchant(context.Context, billing.MerchantID, string) (billing.UnusedMerchantDeletion, error)
 pkg openrails/server, method (*Server) DirectEmail() *inbox.DirectEmail
+pkg openrails/server, method (*Server) DiscardHeldMail(context.Context, billing.MerchantID, DiscardHeldMailParams) (*HeldMailDiscardResult, error)
 pkg openrails/server, method (*Server) Engine() *embedded.Engine
 pkg openrails/server, method (*Server) EnsureCustomerPermissionGroup(context.Context, string, string) (string, error)
 pkg openrails/server, method (*Server) FleetAnalytics(context.Context, billing.MerchantID, int) (*billing.FleetSnapshot, error)
 pkg openrails/server, method (*Server) FleetTimeseries(context.Context, billing.MerchantID, int) (*billing.FleetSeries, error)
+pkg openrails/server, method (*Server) GetHeldMailSummary(context.Context, billing.MerchantID) (*HeldMailSummary, error)
 pkg openrails/server, method (*Server) GetMerchant(context.Context, billing.MerchantID) (*billing.Merchant, error)
 pkg openrails/server, method (*Server) Handler() http.Handler
 pkg openrails/server, method (*Server) ListActiveMerchantIDs(context.Context, billing.PageRequest) (*billing.ListPage[billing.MerchantID], error)
 pkg openrails/server, method (*Server) ListEvents(context.Context, billing.MerchantID, billing.EventListParams) (*billing.EventPage, error)
+pkg openrails/server, method (*Server) ListHeldMail(context.Context, billing.MerchantID, HeldMailListParams) (*HeldMailPage, error)
 pkg openrails/server, method (*Server) ListMerchants(context.Context, billing.MerchantListParams) (*billing.ListPage[billing.Merchant], error)
 pkg openrails/server, method (*Server) ListMerchantsForSubject(context.Context, string) ([]billing.MerchantRef, error)
 pkg openrails/server, method (*Server) ListPSPs(context.Context, billing.MerchantID, billing.PSPListParams) (*billing.ListPage[billing.PSP], error)
@@ -7400,6 +7405,7 @@ pkg openrails/server, method (*Server) MerchantScope(context.Context, billing.Me
 pkg openrails/server, method (*Server) MetricsHandler() http.Handler
 pkg openrails/server, method (*Server) ProvisionMerchant(context.Context, billing.ProvisionMerchantParams) (*billing.ProvisionMerchantResult, error)
 pkg openrails/server, method (*Server) PurgeMerchant(context.Context, billing.MerchantID, billing.PurgeMerchantParams) (*billing.MerchantPurge, error)
+pkg openrails/server, method (*Server) ReleaseHeldMail(context.Context, billing.MerchantID, ReleaseHeldMailParams) (*HeldMailReleaseResult, error)
 pkg openrails/server, method (*Server) RemoveWalletPaymentMethod(context.Context, billing.MerchantID, billing.CustomerID, billing.PaymentMethodID, *auth.Invoker) error
 pkg openrails/server, method (*Server) RenameMerchant(context.Context, billing.MerchantID, billing.RenameMerchantParams) (*billing.MerchantName, error)
 pkg openrails/server, method (*Server) RenameUserMerchant(context.Context, billing.MerchantID, string, billing.RenameMerchantParams) (*billing.MerchantName, error)
@@ -7436,11 +7442,60 @@ pkg openrails/server, type Deps struct, CustomerAdmissionPolicy func(context.Con
 pkg openrails/server, type Deps struct, Email message.Sender
 pkg openrails/server, type Deps struct, Engine embedded.Deps
 pkg openrails/server, type Deps struct, HasVaultedPaymentMethod func(context.Context, string) (bool, error)
+pkg openrails/server, type DiscardHeldMailParams struct
+pkg openrails/server, type DiscardHeldMailParams struct, All bool `json:"all,omitempty"`
+pkg openrails/server, type DiscardHeldMailParams struct, Before time.Time `json:"before,omitempty"`
+pkg openrails/server, type DiscardHeldMailParams struct, By string `json:"by"`
+pkg openrails/server, type DiscardHeldMailParams struct, Category string `json:"category,omitempty"`
+pkg openrails/server, type DiscardHeldMailParams struct, CustomerID billing.CustomerID `json:"customer_id,omitempty"`
+pkg openrails/server, type DiscardHeldMailParams struct, IDs []string `json:"ids,omitempty"`
+pkg openrails/server, type DiscardHeldMailParams struct, Limit int `json:"limit,omitempty"`
+pkg openrails/server, type DiscardHeldMailParams struct, Reason string `json:"reason"`
+pkg openrails/server, type DiscardHeldMailParams struct, Since time.Time `json:"since,omitempty"`
+pkg openrails/server, type HeldMail struct
+pkg openrails/server, type HeldMail struct, Address string `json:"address,omitempty"`
+pkg openrails/server, type HeldMail struct, Category string `json:"category"`
+pkg openrails/server, type HeldMail struct, Channel string `json:"channel"`
+pkg openrails/server, type HeldMail struct, CreatedAt time.Time `json:"created_at"`
+pkg openrails/server, type HeldMail struct, CustomerID *billing.CustomerID `json:"customer_id"`
+pkg openrails/server, type HeldMail struct, ID string `json:"id"`
+pkg openrails/server, type HeldMail struct, Locale string `json:"locale,omitempty"`
+pkg openrails/server, type HeldMail struct, MessageID string `json:"message_id,omitempty"`
+pkg openrails/server, type HeldMail struct, Title string `json:"title,omitempty"`
+pkg openrails/server, type HeldMailDiscardResult struct
+pkg openrails/server, type HeldMailDiscardResult struct, Discarded int64 `json:"discarded"`
+pkg openrails/server, type HeldMailListParams struct
+pkg openrails/server, type HeldMailListParams struct, Before time.Time `json:"before,omitempty"`
+pkg openrails/server, type HeldMailListParams struct, Category string `json:"category,omitempty"`
+pkg openrails/server, type HeldMailListParams struct, Cursor string `json:"cursor,omitempty"`
+pkg openrails/server, type HeldMailListParams struct, CustomerID billing.CustomerID `json:"customer_id,omitempty"`
+pkg openrails/server, type HeldMailListParams struct, Limit int `json:"limit,omitempty"`
+pkg openrails/server, type HeldMailListParams struct, Since time.Time `json:"since,omitempty"`
+pkg openrails/server, type HeldMailPage struct
+pkg openrails/server, type HeldMailPage struct, HasMore bool `json:"has_more"`
+pkg openrails/server, type HeldMailPage struct, Items []HeldMail `json:"items"`
+pkg openrails/server, type HeldMailPage struct, NextCursor string `json:"next_cursor"`
+pkg openrails/server, type HeldMailReleaseResult struct
+pkg openrails/server, type HeldMailReleaseResult struct, Released int64 `json:"released"`
+pkg openrails/server, type HeldMailSummary struct
+pkg openrails/server, type HeldMailSummary struct, Count int64 `json:"count"`
+pkg openrails/server, type HeldMailSummary struct, NewestAt *time.Time `json:"newest_at"`
+pkg openrails/server, type HeldMailSummary struct, OldestAt *time.Time `json:"oldest_at"`
 pkg openrails/server, type MerchantCreationConfig struct
 pkg openrails/server, type MerchantCreationConfig struct, FreeAllowance int
 pkg openrails/server, type MerchantCreationConfig struct, ReservedEscalationRole string
 pkg openrails/server, type MerchantCreationConfig struct, ReservedSlugs []string
 pkg openrails/server, type MerchantCreationConfig struct, SlugPattern string
+pkg openrails/server, type ReleaseHeldMailParams struct
+pkg openrails/server, type ReleaseHeldMailParams struct, All bool `json:"all,omitempty"`
+pkg openrails/server, type ReleaseHeldMailParams struct, Before time.Time `json:"before,omitempty"`
+pkg openrails/server, type ReleaseHeldMailParams struct, By string `json:"by"`
+pkg openrails/server, type ReleaseHeldMailParams struct, Category string `json:"category,omitempty"`
+pkg openrails/server, type ReleaseHeldMailParams struct, CustomerID billing.CustomerID `json:"customer_id,omitempty"`
+pkg openrails/server, type ReleaseHeldMailParams struct, IDs []string `json:"ids,omitempty"`
+pkg openrails/server, type ReleaseHeldMailParams struct, Limit int `json:"limit,omitempty"`
+pkg openrails/server, type ReleaseHeldMailParams struct, Reason string `json:"reason"`
+pkg openrails/server, type ReleaseHeldMailParams struct, Since time.Time `json:"since,omitempty"`
 pkg openrails/server, type Server struct
 pkg openrails/web/console, func FS() fs.FS
 pkg openrails/web/pay, func FS() fs.FS
