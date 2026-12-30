@@ -352,7 +352,7 @@ func TestAccessRenewals(t *testing.T) {
 		require.NoError(t, err)
 		w.clock.Advance(24 * time.Hour)
 		bobP1 := buyPass(w.bobToken, pass3d.ID, "bob-pass-1")
-		_ = buyPass(w.bobToken, pass3d.ID, "bob-pass-2")
+		bobP2 := buyPass(w.bobToken, pass3d.ID, "bob-pass-2")
 		w.clock.Advance(24 * time.Hour)
 		_, err = w.alpha.Payments().Refund(t.Context(), bobP1, billing.RefundPaymentParams{Full: true, Reason: "Refund first stacked pass"}, openrails.WithIdempotencyKey("bob-refund-1"))
 		require.NoError(t, err)
@@ -370,6 +370,28 @@ func TestAccessRenewals(t *testing.T) {
 		}
 		require.False(t, w.holds(t, bob, tBob.Add(11*24*time.Hour)))
 		require.Equal(t, 0, accessEndedNotices(t, w.world, bob))
+
+		// Refund P2 too, then buy P3 overlapping the already-split live grant
+		// G1: splitting G1 a second time must not collide on moved:eg_<G1> or
+		// drop any free time (1d elapsed + 3d P3 + 1d new split + 4d G2 ->
+		// unbroken access through tBob+11d).
+		_, err = w.alpha.Payments().Refund(t.Context(), bobP2, billing.RefundPaymentParams{Full: true, Reason: "Refund second stacked pass"}, openrails.WithIdempotencyKey("bob-refund-2"))
+		require.NoError(t, err)
+		require.True(t, w.holds(t, bob, tBob.Add(8*24*time.Hour-time.Microsecond)))
+		require.False(t, w.holds(t, bob, tBob.Add(8*24*time.Hour)))
+
+		w.clock.Advance(24 * time.Hour)
+		_ = buyPass(w.bobToken, pass3d.ID, "bob-pass-3")
+		for _, at := range []time.Time{
+			tBob.Add(3 * 24 * time.Hour),
+			tBob.Add(6*24*time.Hour - time.Microsecond),
+			tBob.Add(6 * 24 * time.Hour),
+			tBob.Add(7 * 24 * time.Hour),
+			tBob.Add(11*24*time.Hour - time.Microsecond),
+		} {
+			require.True(t, w.holds(t, bob, at), "bob holds full preserved access after double split at %v", at)
+		}
+		require.False(t, w.holds(t, bob, tBob.Add(11*24*time.Hour)))
 
 		// Part 3: a moved legacy migration grant (grant_reason='migration' not
 		// originating from a renewal wave) is cut by a wave rather than kept as

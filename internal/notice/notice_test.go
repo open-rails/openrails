@@ -17,7 +17,9 @@ func TestFactsMapToTheirNotices(t *testing.T) {
 	onSub := models.NotificationData{SubscriptionID: billing.SubscriptionID(sub)}
 	onInvoice := models.NotificationData{InvoiceID: billing.InvoiceID(invoice)}
 	ends := time.Date(2027, 1, 15, 0, 0, 0, 0, time.UTC)
-	onProduct := models.NotificationData{ProductID: billing.ProductID(prod), EndedAt: &ends}
+	onProduct := models.NotificationData{ProductID: billing.ProductID(prod), EndedAt: &ends, NoticeID: fact.String()}
+	onProduct2 := models.NotificationData{ProductID: billing.ProductID(prod), EndedAt: &ends, NoticeID: fact2.String()}
+	onProductNoID := models.NotificationData{ProductID: billing.ProductID(prod), EndedAt: &ends}
 	subKey := "subscription:" + sub.String() + ":"
 	renewalKey := "product:" + prod.String() + ":access_renewal_required:" + fact.String()
 	reminderKey := "product:" + prod.String() + ":access_renewal_reminder:" + fact.String()
@@ -38,12 +40,14 @@ func TestFactsMapToTheirNotices(t *testing.T) {
 		{"access ended", AccessEnded, models.NotificationData{SubscriptionID: onSub.SubscriptionID, AccessEnded: true}, Change{Key: subKey + AccessEnded, Kind: AccessEnded}, true},
 		{"access renewal", AccessRenewalRequired, onProduct, Change{Key: renewalKey, Kind: AccessRenewalRequired}, true},
 		{"access renewal resolution", Resolved, AccessRenewal(prod, AccessRenewalRequired, ends, fact.String()).Data(), Change{Key: renewalKey, Kind: AccessRenewalRequired, Withdrawn: true}, true},
+		{"access renewal without notice id", AccessRenewalRequired, onProductNoID, Change{}, false},
 		{"access renewal resolution without notice id", Resolved, models.NotificationData{NoticeKind: AccessRenewalRequired, ProductID: billing.ProductID(prod), EndedAt: &ends}, Change{Key: "", Kind: AccessRenewalRequired, Withdrawn: true}, false},
-		{"access renewal without product", AccessRenewalRequired, models.NotificationData{}, Change{Key: "event:" + fact.String(), Kind: AccessRenewalRequired}, true},
-		{"access renewal without deadline", AccessRenewalRequired, models.NotificationData{ProductID: billing.ProductID(prod)}, Change{Key: "event:" + fact.String(), Kind: AccessRenewalRequired}, true},
+		{"access renewal without product", AccessRenewalRequired, models.NotificationData{NoticeID: fact.String(), EndedAt: &ends}, Change{}, false},
+		{"access renewal without deadline", AccessRenewalRequired, models.NotificationData{ProductID: billing.ProductID(prod), NoticeID: fact.String()}, Change{}, false},
 		{"access renewal reminder", AccessRenewalReminder, onProduct, Change{Key: reminderKey, Kind: AccessRenewalReminder}, true},
 		{"access renewal reminder resolution", Resolved, AccessRenewal(prod, AccessRenewalReminder, ends, fact.String()).Data(), Change{Key: reminderKey, Kind: AccessRenewalReminder, Withdrawn: true}, true},
-		{"access renewal reminder without product", AccessRenewalReminder, models.NotificationData{}, Change{Key: "event:" + fact.String(), Kind: AccessRenewalReminder}, true},
+		{"access renewal reminder without notice id", AccessRenewalReminder, onProductNoID, Change{}, false},
+		{"access renewal reminder without product", AccessRenewalReminder, models.NotificationData{NoticeID: fact.String(), EndedAt: &ends}, Change{}, false},
 		{"downgrade", "subscription_renewed", models.NotificationData{SubscriptionID: onSub.SubscriptionID, DowngradeApplied: true}, Change{Key: "event:" + fact.String(), Kind: "subscription_renewed"}, true},
 		{"renewal", "subscription_renewed", onSub, Change{}, false},
 		{"receipt", "subscription_started", onSub, Change{}, false},
@@ -56,7 +60,7 @@ func TestFactsMapToTheirNotices(t *testing.T) {
 	// A second offer at the same deadline gets a distinct notice key so
 	// destinations email it, and resolving the first targets only the first.
 	first, ok1 := Of(AccessRenewalRequired, onProduct, "ntf_"+fact.String())
-	second, ok2 := Of(AccessRenewalRequired, onProduct, "ntf_"+fact2.String())
+	second, ok2 := Of(AccessRenewalRequired, onProduct2, "ntf_"+fact2.String())
 	if !ok1 || !ok2 || first.Key == second.Key {
 		t.Fatalf("expected distinct keys for distinct offers at same deadline: %+v vs %+v", first, second)
 	}

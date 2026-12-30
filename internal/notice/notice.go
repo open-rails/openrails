@@ -144,7 +144,7 @@ func Of(eventType string, data models.NotificationData, eventID string) (Change,
 	kind := eventType
 	switch eventType {
 	case Resolved:
-		key, ok := subjectKey(data, data.NoticeKind, data.NoticeID)
+		key, ok := subjectKey(data, data.NoticeKind)
 		return Change{Key: key, Kind: data.NoticeKind, Withdrawn: true}, ok
 	case Updated:
 		kind = data.NoticeKind
@@ -159,7 +159,9 @@ func Of(eventType string, data models.NotificationData, eventID string) (Change,
 			return Change{}, false
 		}
 	case kind == AccessRenewalRequired || kind == AccessRenewalReminder:
-		// Its product and fact id key it.
+		if data.NoticeID == "" || data.ProductID.IsZero() || (eventType != Updated && data.EndedAt == nil) {
+			return Change{}, false
+		}
 	case kind == subscriptionRenewed && eventType != Updated:
 		if !data.DowngradeApplied {
 			return Change{}, false
@@ -168,14 +170,7 @@ func Of(eventType string, data models.NotificationData, eventID string) (Change,
 	default:
 		return Change{}, false
 	}
-	noticeID := data.NoticeID
-	if !IsNoticeFact(eventType) {
-		if (kind == AccessRenewalRequired || kind == AccessRenewalReminder) && data.EndedAt == nil {
-			return OneTime(kind, eventID), true
-		}
-		noticeID = strings.TrimPrefix(eventID, "ntf_")
-	}
-	if key, ok := subjectKey(data, kind, noticeID); ok {
+	if key, ok := subjectKey(data, kind); ok {
 		return Change{Key: key, Kind: kind}, true
 	}
 	if eventType == Updated {
@@ -198,9 +193,8 @@ func Told(eventType string, data models.NotificationData, eventID string) (Chang
 }
 
 // subjectKey is the notice of kind about the subscription, invoice, or product
-// data names. For access-renewal notices, noticeID is the fact id (without
-// ntf_) of the notice being published or resolved.
-func subjectKey(data models.NotificationData, kind, noticeID string) (string, bool) {
+// data names.
+func subjectKey(data models.NotificationData, kind string) (string, bool) {
 	switch {
 	case kind == "":
 		return "", false
@@ -208,8 +202,8 @@ func subjectKey(data models.NotificationData, kind, noticeID string) (string, bo
 		return SubscriptionKey(data.SubscriptionID.UUID(), kind), true
 	case !data.InvoiceID.IsZero():
 		return InvoiceKey(data.InvoiceID.UUID(), kind), true
-	case (kind == AccessRenewalRequired || kind == AccessRenewalReminder) && !data.ProductID.IsZero() && noticeID != "":
-		return AccessRenewalKey(data.ProductID.UUID(), kind, noticeID), true
+	case (kind == AccessRenewalRequired || kind == AccessRenewalReminder) && !data.ProductID.IsZero() && data.NoticeID != "":
+		return AccessRenewalKey(data.ProductID.UUID(), kind, data.NoticeID), true
 	}
 	return "", false
 }

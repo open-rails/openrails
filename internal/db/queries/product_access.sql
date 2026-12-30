@@ -76,6 +76,26 @@ WHERE pa.merchant_id = sqlc.arg(merchant_id)::uuid AND pa.id = sqlc.arg(id)::uui
   AND (pa.ends_at IS NULL OR pa.ends_at > sqlc.arg(as_of)::timestamptz)
 RETURNING pa.id;
 
+-- name: ProductAccessGrantSourceExists :one
+-- Reports whether a grant with source_id already exists for the merchant,
+-- removed windows included, across all grant reasons.
+SELECT EXISTS (
+    SELECT 1 FROM billing.product_access
+    WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+      AND source_type = 'grant'
+      AND source_id = sqlc.arg(source_id)::text
+);
+
+-- name: ListMovedGrantDescendants :many
+-- All grant remainders split off a parent grant (moved:<eg_id> and
+-- moved:<eg_id>:<split_us>), across all grant reasons.
+SELECT id FROM billing.product_access
+WHERE merchant_id = sqlc.arg(merchant_id)::uuid
+  AND source_type = 'grant'
+  AND (source_id = sqlc.arg(source_id)::text
+       OR starts_with(source_id, sqlc.arg(source_id)::text || ':'))
+ORDER BY id;
+
 -- name: UpdateProjectedProductAccess :exec
 -- In-place update for duration purchase restacking preserving row UUID and FK integrity.
 UPDATE billing.product_access SET
@@ -281,11 +301,13 @@ WHERE pa.merchant_id = sqlc.arg(merchant_id)::uuid AND pa.id = sqlc.arg(id)::uui
 RETURNING pa.id;
 
 -- name: ListLiveFiniteProductAccessByPayment :many
--- Live finite windows of a payment still running after at, in product and
--- start order: the intervals whose removal may pull back moved grants.
+-- Live finite non-grant windows of a payment still running after at, in
+-- product and start order: the intervals whose removal may pull back moved
+-- grants.
 SELECT * FROM billing.product_access pa
 WHERE pa.merchant_id = sqlc.arg(merchant_id)::uuid
   AND pa.payment_id = sqlc.arg(payment_id)::uuid
+  AND pa.source_type <> 'grant'
   AND pa.revoked_at IS NULL AND pa.deleted_at IS NULL
   AND pa.ends_at IS NOT NULL AND pa.ends_at > sqlc.arg(at)::timestamptz
 ORDER BY pa.product_id, pa.starts_at, pa.id;

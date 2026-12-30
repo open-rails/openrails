@@ -856,6 +856,7 @@ func recordAccessRenewalNoticeTx(
 	if err := notificationinbox.Resolve(ctx, q, customerID, now, stale...); err != nil {
 		return false, err
 	}
+	noticeData.NoticeID = factID.String()
 	raw, err := json.Marshal(noticeData)
 	if err != nil {
 		return false, err

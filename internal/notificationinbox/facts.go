@@ -125,7 +125,7 @@ func OpenAccessRenewals(ctx context.Context, q *gen.Queries, customer uuid.UUID,
 				}
 				seen[c.Key] = true
 				if !c.Withdrawn {
-					open = append(open, AccessRenewal{Ref: notice.AccessRenewal(product, kind, *data.EndedAt, strings.TrimPrefix(row.ID, "ntf_")), Data: data, ToldAt: row.OccurredAt})
+					open = append(open, AccessRenewal{Ref: notice.AccessRenewal(product, kind, *data.EndedAt, data.NoticeID), Data: data, ToldAt: row.OccurredAt})
 				}
 			}
 		}

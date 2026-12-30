@@ -40,7 +40,8 @@ func grantOriginatesFrom(ctx context.Context, q *gen.Queries, g gen.BillingProdu
 		if !moved {
 			return false, nil
 		}
-		id, err := billing.ParseEntitlementGrantID(source)
+		parentToken, _, _ := strings.Cut(source, ":")
+		id, err := billing.ParseEntitlementGrantID(parentToken)
 		if err != nil {
 			return false, nil // a host's own key
 		}
@@ -203,6 +204,17 @@ func PlanRenewal(st RenewalStanding, recorded *gen.BillingProductAccess, deadlin
 			if !superseded {
 				return RenewalPlan{}, ErrGrantedWindowRemoved
 			}
+		} else if recorded.EndsAt != nil && !recorded.EndsAt.After(now) {
+			covered := false
+			for _, g := range st.Grants {
+				if st.isRenewalGrace(g) && g.EndsAt != nil && !g.EndsAt.Before(deadline) {
+					covered = true
+					break
+				}
+			}
+			if !covered {
+				return RenewalPlan{}, ErrGrantedWindowRemoved
+			}
 		}
 	}
 	_, live := st.CoveredUntil(now)
@@ -241,7 +253,10 @@ func PlanRenewal(st RenewalStanding, recorded *gen.BillingProductAccess, deadlin
 	case p.Outcome == billing.AccessRenewalOutcomeGraceKept:
 		p.replaced = nil
 	case recorded != nil:
-		p.Grant, p.replaced = &recorded.ID, nil
+		if p.Grant == nil {
+			p.Grant = &recorded.ID
+		}
+		p.replaced = nil
 	}
 	return p, nil
 }

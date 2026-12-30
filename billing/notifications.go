@@ -189,9 +189,9 @@ type NotificationData struct {
 	// kind about SubscriptionID, InvoiceID, or ProductID + NoticeID. An update
 	// carries the notice's whole content.
 	NoticeKind string `json:"notice_kind,omitempty"`
-	// NoticeID, on notice_resolved for per-fact ongoing notices
-	// (access_renewal_required, access_renewal_reminder), is the fact id
-	// (without the ntf_ prefix) of the notice it withdraws.
+	// NoticeID, on access_renewal_required, access_renewal_reminder, and their
+	// notice_resolved facts, is the fact id (without the ntf_ prefix)
+	// identifying the notice.
 	NoticeID string `json:"notice_id,omitempty"`
 
 	// Access renewal discount context (access_renewal_required,

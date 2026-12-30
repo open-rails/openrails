@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/google/uuid"
@@ -156,31 +157,34 @@ func (a *Access) Retract(ctx context.Context, id uuid.UUID, at time.Time, reason
 	return servicelog.EndAccess(ctx, a.q, a.merchant, changed)
 }
 
-// Bound keeps a live window (and any remainder MoveGrantsAfter split off it)
+// Bound keeps a live window (and any remainders MoveGrantsAfter split off it)
 // only before at: a started window ends there, one not started is removed. It
 // reports whether any window changed.
 func (a *Access) Bound(ctx context.Context, id uuid.UUID, at time.Time) (bool, error) {
 	var allChanged []uuid.UUID
-	for cur := id; ; {
+	queue := []uuid.UUID{id}
+	visited := map[uuid.UUID]bool{id: true}
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
 		changed, err := a.q.BoundProductAccessByID(ctx, gen.BoundProductAccessByIDParams{MerchantID: a.merchant, ID: cur, AsOf: at})
 		if err != nil {
 			return false, err
 		}
 		allChanged = append(allChanged, changed...)
-		next, err := a.q.GetProductAccessByIdempotencyKey(ctx, gen.GetProductAccessByIdempotencyKeyParams{
-			MerchantID:     a.merchant,
-			IdempotencyKey: movedSourcePrefix + billing.EntitlementGrantID(cur).String(),
+		children, err := a.q.ListMovedGrantDescendants(ctx, gen.ListMovedGrantDescendantsParams{
+			MerchantID: a.merchant,
+			SourceID:   movedSourcePrefix + billing.EntitlementGrantID(cur).String(),
 		})
-		if errors.Is(err, pgx.ErrNoRows) {
-			break
-		}
 		if err != nil {
 			return false, err
 		}
-		if next.ID == cur {
-			break
+		for _, child := range children {
+			if !visited[child] {
+				visited[child] = true
+				queue = append(queue, child)
+			}
 		}
-		cur = next.ID
 	}
 	return len(allChanged) > 0, servicelog.EndAccess(ctx, a.q, a.merchant, allChanged)
 }
@@ -242,10 +246,24 @@ func (a *Access) moveGrantsAfter(ctx context.Context, customer, product uuid.UUI
 			if g.GrantReason != nil {
 				reason = models.GrantReason(*g.GrantReason)
 			}
-			moved, _, err := a.Grant(ctx, GrantInput{Customer: customer, Product: product, Source: models.AccessSourceGrant, SourceID: movedSourcePrefix + billing.EntitlementGrantID(g.ID).String(),
+			baseSource := movedSourcePrefix + billing.EntitlementGrantID(g.ID).String()
+			movedSource := baseSource
+			exists, err := a.q.ProductAccessGrantSourceExists(ctx, gen.ProductAccessGrantSourceExistsParams{
+				MerchantID: a.merchant, SourceID: movedSource,
+			})
+			if err != nil {
+				return err
+			}
+			if exists {
+				movedSource = baseSource + ":" + strconv.FormatInt(from.UTC().UnixMicro(), 10)
+			}
+			moved, created, err := a.Grant(ctx, GrantInput{Customer: customer, Product: product, Source: models.AccessSourceGrant, SourceID: movedSource,
 				StartsAt: cursor, EndsAt: &end, Note: g.Note, Actor: actor, GrantReason: reason})
 			if err != nil {
 				return err
+			}
+			if !created {
+				return fmt.Errorf("access: moved remainder %s already recorded", movedSource)
 			}
 			changed = append(append(changed, ended...), moved.ID)
 		} else {

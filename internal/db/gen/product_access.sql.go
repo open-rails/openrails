@@ -1622,6 +1622,7 @@ const listLiveFiniteProductAccessByPayment = `-- name: ListLiveFiniteProductAcce
 SELECT id, merchant_id, customer_id, product_id, source_type, source_id, payment_id, starts_at, ends_at, granted_ends_at, requested_ends_at, revoked_at, revoke_reason, deleted_at, created_at, updated_at, quantity, actor, grant_reason, note FROM billing.product_access pa
 WHERE pa.merchant_id = $1::uuid
   AND pa.payment_id = $2::uuid
+  AND pa.source_type <> 'grant'
   AND pa.revoked_at IS NULL AND pa.deleted_at IS NULL
   AND pa.ends_at IS NOT NULL AND pa.ends_at > $3::timestamptz
 ORDER BY pa.product_id, pa.starts_at, pa.id
@@ -1633,8 +1634,9 @@ type ListLiveFiniteProductAccessByPaymentParams struct {
 	At         time.Time
 }
 
-// Live finite windows of a payment still running after at, in product and
-// start order: the intervals whose removal may pull back moved grants.
+// Live finite non-grant windows of a payment still running after at, in
+// product and start order: the intervals whose removal may pull back moved
+// grants.
 func (q *Queries) ListLiveFiniteProductAccessByPayment(ctx context.Context, arg ListLiveFiniteProductAccessByPaymentParams) ([]BillingProductAccess, error) {
 	rows, err := q.db.Query(ctx, listLiveFiniteProductAccessByPayment, arg.MerchantID, arg.PaymentID, arg.At)
 	if err != nil {
@@ -1825,6 +1827,42 @@ func (q *Queries) ListLivePaidNonPurchaseWindowsForTimeline(ctx context.Context,
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listMovedGrantDescendants = `-- name: ListMovedGrantDescendants :many
+SELECT id FROM billing.product_access
+WHERE merchant_id = $1::uuid
+  AND source_type = 'grant'
+  AND (source_id = $2::text
+       OR starts_with(source_id, $2::text || ':'))
+ORDER BY id
+`
+
+type ListMovedGrantDescendantsParams struct {
+	MerchantID uuid.UUID
+	SourceID   string
+}
+
+// All grant remainders split off a parent grant (moved:<eg_id> and
+// moved:<eg_id>:<split_us>), across all grant reasons.
+func (q *Queries) ListMovedGrantDescendants(ctx context.Context, arg ListMovedGrantDescendantsParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listMovedGrantDescendants, arg.MerchantID, arg.SourceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -2363,6 +2401,29 @@ func (q *Queries) ProductAccessExistsBySource(ctx context.Context, arg ProductAc
 		arg.SourceID,
 		arg.ProductID,
 	)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
+const productAccessGrantSourceExists = `-- name: ProductAccessGrantSourceExists :one
+SELECT EXISTS (
+    SELECT 1 FROM billing.product_access
+    WHERE merchant_id = $1::uuid
+      AND source_type = 'grant'
+      AND source_id = $2::text
+)
+`
+
+type ProductAccessGrantSourceExistsParams struct {
+	MerchantID uuid.UUID
+	SourceID   string
+}
+
+// Reports whether a grant with source_id already exists for the merchant,
+// removed windows included, across all grant reasons.
+func (q *Queries) ProductAccessGrantSourceExists(ctx context.Context, arg ProductAccessGrantSourceExistsParams) (bool, error) {
+	row := q.db.QueryRow(ctx, productAccessGrantSourceExists, arg.MerchantID, arg.SourceID)
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err

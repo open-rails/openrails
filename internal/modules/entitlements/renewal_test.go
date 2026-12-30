@@ -119,6 +119,28 @@ func TestPlanRenewal(t *testing.T) {
 		require.Equal(t, billing.AccessRenewalOutcomeGraceKept, p.Outcome)
 		require.WithinDuration(t, *day(14), p.Deadline, 0)
 		require.Equal(t, &wave2.ID, p.Grant)
+
+		// Bounded recorded grace (EndsAt <= now, neither revoked nor deleted):
+		// if no live renewal grace covers the requested deadline (e.g. a later
+		// wave superseded it and was then revoked), reusing the key conflicts.
+		boundedEnd := now.Add(-time.Hour)
+		boundedWave := wave1
+		boundedWave.EndsAt = &boundedEnd
+		_, err = PlanRenewal(RenewalStanding{Grants: []gen.BillingProductAccess{comp}}, &boundedWave, *day(7), now)
+		require.ErrorIs(t, err, ErrGrantedWindowRemoved)
+
+		// Bounded recorded grace with a live moved remainder covering the exact
+		// requested deadline preserves the live moved grant ID rather than
+		// overwriting it with the dead recorded ID.
+		liveMoved := grant("migration", "moved:eg_x:12345", 0, day(7))
+		p, err = PlanRenewal(RenewalStanding{
+			Grants:   []gen.BillingProductAccess{liveMoved},
+			GraceIDs: map[uuid.UUID]bool{liveMoved.ID: true},
+		}, &boundedWave, *day(7), now)
+		require.NoError(t, err)
+		require.Equal(t, billing.AccessRenewalOutcomeScheduled, p.Outcome)
+		require.Equal(t, &liveMoved.ID, p.Grant)
+		require.Empty(t, append(p.Cut, p.replaced...))
 	})
 }
 
