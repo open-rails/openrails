@@ -125,7 +125,7 @@ func OpenAccessRenewals(ctx context.Context, q *gen.Queries, customer uuid.UUID,
 				}
 				seen[c.Key] = true
 				if !c.Withdrawn {
-					open = append(open, AccessRenewal{Ref: notice.AccessRenewal(product, kind, *data.EndedAt), Data: data, ToldAt: row.OccurredAt})
+					open = append(open, AccessRenewal{Ref: notice.AccessRenewal(product, kind, *data.EndedAt, strings.TrimPrefix(row.ID, "ntf_")), Data: data, ToldAt: row.OccurredAt})
 				}
 			}
 		}
@@ -165,8 +165,11 @@ func Open(ctx context.Context, q *gen.Queries, customer uuid.UUID, ref notice.Re
 // carries; found is false when the log holds none.
 func latest(ctx context.Context, q *gen.Queries, merchantID, customer uuid.UUID, ref notice.Ref) (notice.Change, models.NotificationData, bool, error) {
 	subject := billing.InvoiceID(ref.Invoice).String()
-	if ref.Subscription != uuid.Nil {
+	switch {
+	case ref.Subscription != uuid.Nil:
 		subject = billing.SubscriptionID(ref.Subscription).String()
+	case ref.Product != uuid.Nil:
+		subject = billing.ProductID(ref.Product).String()
 	}
 	rows, err := q.ListNoticeChanges(ctx, gen.ListNoticeChangesParams{MerchantID: merchantID, CustomerID: customer, Kind: ref.Kind, Subject: subject})
 	if err != nil {
@@ -197,6 +200,7 @@ func refOf(data models.NotificationData, kind string) (notice.Ref, bool) {
 // sameContent reports whether two notices show the same thing.
 func sameContent(a, b models.NotificationData) bool {
 	a.NoticeKind, b.NoticeKind = "", ""
+	a.NoticeID, b.NoticeID = "", ""
 	ja, errA := json.Marshal(a)
 	jb, errB := json.Marshal(b)
 	return errA == nil && errB == nil && bytes.Equal(ja, jb)

@@ -3,6 +3,7 @@ package entitlements
 import (
 	"context"
 	"encoding/json"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -113,6 +114,15 @@ func (s *EntitlementService) RevokeRefundedPaymentAccess(ctx context.Context, pa
 			return err
 		}
 
+		vacated, err := q.ListLiveFiniteProductAccessByPayment(ctx, gen.ListLiveFiniteProductAccessByPaymentParams{
+			MerchantID: mid.UUID(), PaymentID: paymentID, At: now,
+		})
+		if err != nil {
+			return err
+		}
+		if err := lockVacatedTimelines(ctx, tx, vacated); err != nil {
+			return err
+		}
 		if err := q.MarkPaymentAccessRevoked(ctx, gen.MarkPaymentAccessRevokedParams{
 			MerchantID: mid.UUID(), PaymentID: paymentID, AccessRevokedAt: now,
 		}); err != nil {
@@ -130,10 +140,14 @@ func (s *EntitlementService) RevokeRefundedPaymentAccess(ctx context.Context, pa
 		if err != nil {
 			return err
 		}
-		if err := servicelog.EndAccess(ctx, q, mid.UUID(), append(removed, revoked...)); err != nil {
+		changed := append(removed, revoked...)
+		if err := servicelog.EndAccess(ctx, q, mid.UUID(), changed); err != nil {
 			return err
 		}
 		if err := servicelog.EndPaymentLines(ctx, q, mid.UUID(), paymentID, now); err != nil {
+			return err
+		}
+		if err := pullBackVacatedGrants(ctx, NewAccess(q, mid.UUID(), func() time.Time { return now }), vacated, changed, now); err != nil {
 			return err
 		}
 		if s.onAccessEnded == nil {

@@ -280,6 +280,16 @@ WHERE pa.merchant_id = sqlc.arg(merchant_id)::uuid AND pa.id = sqlc.arg(id)::uui
   AND pa.starts_at < sqlc.arg(at)::timestamptz AND pa.ends_at > sqlc.arg(at)::timestamptz
 RETURNING pa.id;
 
+-- name: ListLiveFiniteProductAccessByPayment :many
+-- Live finite windows of a payment still running after at, in product and
+-- start order: the intervals whose removal may pull back moved grants.
+SELECT * FROM billing.product_access pa
+WHERE pa.merchant_id = sqlc.arg(merchant_id)::uuid
+  AND pa.payment_id = sqlc.arg(payment_id)::uuid
+  AND pa.revoked_at IS NULL AND pa.deleted_at IS NULL
+  AND pa.ends_at IS NOT NULL AND pa.ends_at > sqlc.arg(at)::timestamptz
+ORDER BY pa.product_id, pa.starts_at, pa.id;
+
 -- name: RetractFutureProductAccessByPayment :many
 -- A refund removes the payment's purchase windows that have not started.
 UPDATE billing.product_access pa SET

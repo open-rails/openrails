@@ -59,8 +59,9 @@ var entitlementsRoutes = []Route{
 			"subscribes, purchases, is granted longer access or loses it). A customer who paid for the product or its " +
 			"tier group, imported purchases included, is skipped_paid; one holding a staff grant skipped_staff; one " +
 			"holding no live free grant of the product skipped_no_access. Grace an earlier request promised is never " +
-			"shortened: an earlier deadline answers grace_kept with the later one and changes nothing. While the " +
-			"merchant's writes are readonly, which holds its email, a request that notifies is refused with " +
+			"shortened: an earlier deadline answers grace_kept with the later one, leaving access and discounts " +
+			"unchanged and queuing a notice for the kept deadline only when Notify is true and none is open for it. " +
+			"While the merchant's writes are readonly, which holds its email, a request that notifies is refused with " +
 			"provider_writes_disabled. Set params.DryRun to preview the outcomes and cut grants without changing " +
 			"anything. idempotencyKey is required when params.DryRun is false.",
 		Request: billing.RequestAccessRenewalParams{}, Responses: []Reply{{200, billing.RequestAccessRenewalResult{}}}, Errors: codes("authentication_required", "discount_exhausted", "discount_expired", "discount_invalid", "discount_not_applicable", "idempotency_key_in_use", "idempotency_key_required", "idempotency_key_reused", "invalid_param", "provider_writes_disabled", "resource_conflict", "resource_not_found", "service_unavailable"), Handler: h(handlers.RequestAccessRenewal), Service: (*service.Service).RequestAccessRenewal},

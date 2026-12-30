@@ -802,7 +802,7 @@ The envelope: `id` (`evt_` for new host events; retained `hev_` ids may appear d
 - `subscription_canceled` is renewal stopped with access remaining; `subscription_ended` with `data.access_ended: true` is access closed.
 - `payment_method_failed`, `payment_method_update_required`, `payment_authentication_required` and `invoice_collection_stopped` carry the retry decision and a `recovery_action` you map to a page. Re-read before acting.
 - `MerchantProfile.NotificationURL(type)` picks the profile URL for a notice.
-- `notice_updated` and `notice_resolved` change a customer's ongoing notice: its new content (a declined retry's `retries_left`) and its resolution, naming it by `notice_kind` and its `subscription_id` or `invoice_id`. A publishing destination receives the update or withdrawal.
+- `notice_updated` and `notice_resolved` change a customer's ongoing notice: its new content (a declined retry's `retries_left`) and its resolution, naming it by `notice_kind` and its `subscription_id`, `invoice_id`, or `product_id` and `notice_id`. A publishing destination receives the update or withdrawal.
 - Each notice goes to the merchant's publisher, which takes it where the customer's issuer says: the endpoint its document's `notifications` names for that issuer, else its default; else the embedded host's `Deps.Notifications` when it addresses the customer ([embedded.md](embedded.md#customer-notices)).
 
 ## HTTP-only operations

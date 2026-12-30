@@ -350,12 +350,13 @@ func (s *EntitlementService) PushAccess(ctx context.Context, p PushAccessParams)
 }
 
 // EndActiveByPayment ends a payment's access: started windows are revoked at
-// now and windows not yet started are removed.
+// now, windows not yet started are removed, and moved free grants pull back
+// into the vacated intervals.
 func (s *EntitlementService) EndActiveByPayment(ctx context.Context, paymentID uuid.UUID, reason models.AccessRevokeReason) error {
 	if s == nil || s.db == nil {
 		return fmt.Errorf("entitlement service not initialized")
 	}
-	now := s.now()
+	now := s.now().UTC()
 	return s.db.RunInTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		q := gen.New(tx)
 		mid, err := merchant.Require(ctx)
@@ -367,6 +368,15 @@ func (s *EntitlementService) EndActiveByPayment(ctx context.Context, paymentID u
 				return err
 			}
 		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		vacated, err := q.ListLiveFiniteProductAccessByPayment(ctx, gen.ListLiveFiniteProductAccessByPaymentParams{
+			MerchantID: mid.UUID(), PaymentID: paymentID, At: now,
+		})
+		if err != nil {
+			return err
+		}
+		if err := lockVacatedTimelines(ctx, tx, vacated); err != nil {
 			return err
 		}
 		removed, err := q.RetractFutureProductAccessByPayment(ctx, gen.RetractFutureProductAccessByPaymentParams{
@@ -381,7 +391,11 @@ func (s *EntitlementService) EndActiveByPayment(ctx context.Context, paymentID u
 		if err != nil {
 			return err
 		}
-		return servicelog.EndAccess(ctx, q, mid.UUID(), append(removed, revoked...))
+		changed := append(removed, revoked...)
+		if err := servicelog.EndAccess(ctx, q, mid.UUID(), changed); err != nil {
+			return err
+		}
+		return pullBackVacatedGrants(ctx, NewAccess(q, mid.UUID(), func() time.Time { return now }), vacated, changed, now)
 	})
 }
 

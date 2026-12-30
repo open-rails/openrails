@@ -443,6 +443,31 @@ func (s *Service) previewAccessRenewalItem(
 		return billing.RequestAccessRenewalItemResult{}, retagRenewalItemError(err, item.index, "customer_id")
 	}
 	out := renewalItemResult(item.customerID, plan)
+	if plan.Outcome == billing.AccessRenewalOutcomeGraceKept {
+		if !notify {
+			return out, nil
+		}
+		erased, err := isCustomerErased(ctx, q, mid.UUID(), item.customerID.UUID())
+		if err != nil || erased {
+			return out, err
+		}
+		if key != "" {
+			factID := renewalNoticeFactID(plan.Deadline, item.customerID.UUID(), prod.ID, key)
+			exists, err := q.NotificationFactExists(ctx, gen.NotificationFactExistsParams{
+				MerchantID: mid.UUID(),
+				ID:         billingfact.EventID(factID),
+			})
+			if err != nil || exists {
+				return out, err
+			}
+		}
+		open, err := notificationinbox.OpenAccessRenewals(ctx, q, item.customerID.UUID(), prod.ID)
+		if err != nil {
+			return out, err
+		}
+		out.NoticeQueued = !hasOpenRenewalNoticeForDeadline(open, plan.Deadline)
+		return out, nil
+	}
 	if plan.Outcome != billing.AccessRenewalOutcomeScheduled {
 		return out, nil
 	}
@@ -464,33 +489,31 @@ func (s *Service) previewAccessRenewalItem(
 	}
 
 	if notify {
-		erased := false
-		if cust, err := q.GetCustomer(ctx, gen.GetCustomerParams{MerchantID: mid.UUID(), ID: item.customerID.UUID()}); err == nil {
-			erased = cust.ErasedAt != nil
-		} else if !errors.Is(err, pgx.ErrNoRows) {
+		erased, err := isCustomerErased(ctx, q, mid.UUID(), item.customerID.UUID())
+		if err != nil || erased {
 			return out, err
 		}
-		if !erased {
-			alreadyForKey := false
-			if key != "" {
-				factID := renewalNoticeFactID(plan.Deadline, item.customerID.UUID(), prod.ID, key)
-				exists, err := q.NotificationFactExists(ctx, gen.NotificationFactExistsParams{
-					MerchantID: mid.UUID(),
-					ID:         billingfact.EventID(factID),
-				})
-				if err != nil {
-					return out, err
-				}
-				alreadyForKey = exists
+		alreadyForKey := false
+		if key != "" {
+			factID := renewalNoticeFactID(plan.Deadline, item.customerID.UUID(), prod.ID, key)
+			exists, err := q.NotificationFactExists(ctx, gen.NotificationFactExistsParams{
+				MerchantID: mid.UUID(),
+				ID:         billingfact.EventID(factID),
+			})
+			if err != nil {
+				return out, err
 			}
-			if !alreadyForKey {
-				noticeData := buildAccessRenewalNoticeData(prod, productName, plan.Deadline, item.price, item.discountedAmount, item.discount, effectiveDiscountExp)
-				open, err := notificationinbox.OpenAccessRenewals(ctx, q, item.customerID.UUID(), prod.ID)
-				if err != nil {
-					return out, err
-				}
-				out.NoticeQueued = !slices.ContainsFunc(open, func(a notificationinbox.AccessRenewal) bool { return a.Shows(noticeData) })
+			alreadyForKey = exists
+		}
+		if !alreadyForKey {
+			noticeData := buildAccessRenewalNoticeData(prod, productName, plan.Deadline, item.price, item.discountedAmount, item.discount, effectiveDiscountExp)
+			open, err := notificationinbox.OpenAccessRenewals(ctx, q, item.customerID.UUID(), prod.ID)
+			if err != nil {
+				return out, err
 			}
+			out.NoticeQueued = !slices.ContainsFunc(open, func(a notificationinbox.AccessRenewal) bool {
+				return a.Ref.Kind == notice.AccessRenewalRequired && a.Shows(noticeData)
+			})
 		}
 	}
 
@@ -604,8 +627,10 @@ func (s *Service) applyAccessRenewalBatch(
 		type noticeSpec struct {
 			item              preparedRenewalItem
 			deadline          time.Time
+			discountedAmount  *int64
 			discount          *gen.BillingDiscount
 			discountExpiresAt *time.Time
+			onlyIfUnnotified  bool
 		}
 		results := make([]billing.RequestAccessRenewalItemResult, len(prepared))
 		noticeQueue := make([]noticeSpec, 0, len(prepared))
@@ -618,6 +643,24 @@ func (s *Service) applyAccessRenewalBatch(
 				return retagRenewalItemError(err, item.index, "customer_id")
 			}
 			out := renewalItemResult(item.customerID, plan)
+			if plan.Outcome == billing.AccessRenewalOutcomeGraceKept {
+				results[item.index] = out
+				if notify {
+					discAmt, discRow, discExp, err := keptGraceDiscount(ctx, q, mid.UUID(), item, now)
+					if err != nil {
+						return err
+					}
+					noticeQueue = append(noticeQueue, noticeSpec{
+						item:              item,
+						deadline:          plan.Deadline,
+						discountedAmount:  discAmt,
+						discount:          discRow,
+						discountExpiresAt: discExp,
+						onlyIfUnnotified:  true,
+					})
+				}
+				continue
+			}
 			if plan.Outcome != billing.AccessRenewalOutcomeScheduled {
 				results[item.index] = out
 				continue
@@ -635,6 +678,7 @@ func (s *Service) applyAccessRenewalBatch(
 			var (
 				attachedDiscount *gen.BillingDiscount
 				effectiveDiscExp *time.Time
+				discountedAmount *int64
 			)
 			if !item.discountID.IsZero() {
 				cdRow, dRow, attached, err := discounts.AttachByDiscountIDTx(ctx, q, mid.UUID(), item.customerID.UUID(), item.discountID.UUID(), item.discountUntil(plan.Deadline), hasDraft[item.customerID.UUID()], true, now)
@@ -647,12 +691,14 @@ func (s *Service) applyAccessRenewalBatch(
 				dCopy := dRow
 				attachedDiscount = &dCopy
 				effectiveDiscExp = discounts.ClampExpiresAt(cdRow.ExpiresAt, dRow.RedeemBy)
+				discountedAmount = item.discountedAmount
 			}
 
 			results[item.index] = out
 			noticeQueue = append(noticeQueue, noticeSpec{
 				item:              item,
 				deadline:          plan.Deadline,
+				discountedAmount:  discountedAmount,
 				discount:          attachedDiscount,
 				discountExpiresAt: effectiveDiscExp,
 			})
@@ -675,8 +721,17 @@ func (s *Service) applyAccessRenewalBatch(
 			if cust.ErasedAt != nil {
 				continue
 			}
+			if ns.onlyIfUnnotified {
+				open, err := notificationinbox.OpenAccessRenewals(ctx, q, ns.item.customerID.UUID(), prod.ID)
+				if err != nil {
+					return err
+				}
+				if hasOpenRenewalNoticeForDeadline(open, ns.deadline) {
+					continue
+				}
+			}
 			factID := renewalNoticeFactID(ns.deadline, ns.item.customerID.UUID(), prod.ID, key)
-			queued, err := recordAccessRenewalNoticeTx(ctx, q, mid.UUID(), ns.item.customerID.UUID(), prod, productName, ns.deadline, factID, ns.item.price, ns.item.discountedAmount, ns.discount, ns.discountExpiresAt, now)
+			queued, err := recordAccessRenewalNoticeTx(ctx, q, mid.UUID(), ns.item.customerID.UUID(), prod, productName, ns.deadline, factID, ns.item.price, ns.discountedAmount, ns.discount, ns.discountExpiresAt, now)
 			if err != nil {
 				return err
 			}
@@ -793,12 +848,10 @@ func recordAccessRenewalNoticeTx(
 	}
 	var stale []notice.Ref
 	for _, a := range open {
-		if a.Shows(noticeData) {
+		if a.Ref.Kind == notice.AccessRenewalRequired && a.Shows(noticeData) {
 			return false, nil
 		}
-		if a.Ref.Kind == notice.AccessRenewalReminder || !a.Ref.EndsAt.Equal(graceEndsAt) {
-			stale = append(stale, a.Ref)
-		}
+		stale = append(stale, a.Ref)
 	}
 	if err := notificationinbox.Resolve(ctx, q, customerID, now, stale...); err != nil {
 		return false, err
@@ -961,12 +1014,59 @@ func buildAccessRenewalNoticeData(
 	return data
 }
 
+func isCustomerErased(ctx context.Context, q *gen.Queries, merchantID, customerID uuid.UUID) (bool, error) {
+	cust, err := q.GetCustomer(ctx, gen.GetCustomerParams{MerchantID: merchantID, ID: customerID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return cust.ErasedAt != nil, nil
+}
+
+func hasOpenRenewalNoticeForDeadline(open []notificationinbox.AccessRenewal, deadline time.Time) bool {
+	return slices.ContainsFunc(open, func(a notificationinbox.AccessRenewal) bool {
+		return a.Ref.Kind == notice.AccessRenewalRequired && a.Ref.EndsAt.Equal(deadline)
+	})
+}
+
+// keptGraceDiscount resolves whether item's named discount is already active
+// and unexpired on customer, so a kept-grace notice never quotes an unattached
+// offer from the later wave.
+func keptGraceDiscount(ctx context.Context, q *gen.Queries, merchantID uuid.UUID, item preparedRenewalItem, now time.Time) (*int64, *gen.BillingDiscount, *time.Time, error) {
+	if item.discountID.IsZero() || item.discount == nil {
+		return nil, nil, nil, nil
+	}
+	cd, err := q.GetActiveCustomerDiscountByDiscount(ctx, gen.GetActiveCustomerDiscountByDiscountParams{
+		MerchantID: merchantID,
+		CustomerID: item.customerID.UUID(),
+		DiscountID: item.discountID.UUID(),
+	})
+	if db.IsNotFound(err) {
+		return nil, nil, nil, nil
+	}
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if cd.Status != string(billing.CustomerDiscountStatusActive) || (cd.ExpiresAt != nil && !cd.ExpiresAt.After(now)) {
+		return nil, nil, nil, nil
+	}
+	return item.discountedAmount, item.discount, discounts.ClampExpiresAt(cd.ExpiresAt, item.discount.RedeemBy), nil
+}
+
 func retagRenewalItemError(err error, index int, fallbackField string) error {
 	var ae *apperr.Error
 	if !errors.As(err, &ae) {
 		return err
 	}
+	if errors.Is(err, entitlements.ErrGrantedWindowRemoved) {
+		return apperr.New(ae.Status, ae.Code, ae.Message).WithParam("Idempotency-Key")
+	}
 	if ae.Code == billing.CodeIdempotencyKeyReused || ae.Code == billing.CodeIdempotencyKeyInUse {
+		if ae.Param == "" {
+			return apperr.New(ae.Status, ae.Code, ae.Message).WithParam("Idempotency-Key")
+		}
 		return err
 	}
 	field := ae.Param

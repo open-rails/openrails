@@ -27,12 +27,13 @@ func RenewalSourceID(key string, customer uuid.UUID) string {
 // declared in a billing book lands as (billingimport).
 const ImportedPurchasePrefix = "import:purchase:"
 
-// importedPurchase reports whether the free grant g is a purchase a billing
-// book declared, or what a paid pass moved of one (moved:<the grant it was
-// split off>): the customer paid for it.
-func importedPurchase(ctx context.Context, q *gen.Queries, g gen.BillingProductAccess) (bool, error) {
-	for models.DerefStr(g.GrantReason) == string(models.GrantReasonImport) {
-		if strings.HasPrefix(g.SourceID, ImportedPurchasePrefix) {
+// grantOriginatesFrom reports whether free grant g has reason and either starts
+// with prefix directly or was split off (moved:<eg_id>) from an earlier grant
+// of the same customer and product that originates from prefix.
+func grantOriginatesFrom(ctx context.Context, q *gen.Queries, g gen.BillingProductAccess, reason models.GrantReason, prefix string) (bool, error) {
+	var visited map[uuid.UUID]bool
+	for models.DerefStr(g.GrantReason) == string(reason) {
+		if strings.HasPrefix(g.SourceID, prefix) {
 			return true, nil
 		}
 		source, moved := strings.CutPrefix(g.SourceID, movedSourcePrefix)
@@ -43,6 +44,12 @@ func importedPurchase(ctx context.Context, q *gen.Queries, g gen.BillingProductA
 		if err != nil {
 			return false, nil // a host's own key
 		}
+		if visited == nil {
+			visited = map[uuid.UUID]bool{g.ID: true}
+		}
+		if visited[id.UUID()] {
+			return false, nil
+		}
 		earlier, err := q.GetProductAccessRecord(ctx, gen.GetProductAccessRecordParams{MerchantID: g.MerchantID, ID: id.UUID()})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return false, nil
@@ -50,12 +57,26 @@ func importedPurchase(ctx context.Context, q *gen.Queries, g gen.BillingProductA
 		if err != nil {
 			return false, err
 		}
-		if !earlier.StartsAt.Before(g.StartsAt) {
+		if earlier.CustomerID != g.CustomerID || earlier.ProductID != g.ProductID || earlier.ID == g.ID || !earlier.StartsAt.Before(g.StartsAt) {
 			return false, nil
 		}
+		visited[earlier.ID] = true
 		g = earlier
 	}
 	return false, nil
+}
+
+// importedPurchase reports whether the free grant g is a purchase a billing
+// book declared, or what a paid pass moved of one (moved:<the grant it was
+// split off>): the customer paid for it.
+func importedPurchase(ctx context.Context, q *gen.Queries, g gen.BillingProductAccess) (bool, error) {
+	return grantOriginatesFrom(ctx, q, g, models.GrantReasonImport, ImportedPurchasePrefix)
+}
+
+// isMovedRenewalGrace reports whether g is a moved remainder split off a
+// renewal wave's grace grant.
+func isMovedRenewalGrace(ctx context.Context, q *gen.Queries, g gen.BillingProductAccess) (bool, error) {
+	return grantOriginatesFrom(ctx, q, g, models.GrantReasonMigration, renewalSourcePrefix)
 }
 
 // RenewalStanding is what a customer holds of a product, as a renewal wave
@@ -67,6 +88,9 @@ type RenewalStanding struct {
 	Staff bool
 	// Grants are the product's own unexpired free grants, in start order.
 	Grants []gen.BillingProductAccess
+	// GraceIDs are moved renewal grace grant IDs verified by chain walk during
+	// LoadRenewalStanding.
+	GraceIDs map[uuid.UUID]bool
 }
 
 // LoadRenewalStanding reads customer's standing on product at now. Under the
@@ -94,6 +118,18 @@ func LoadRenewalStanding(ctx context.Context, q *gen.Queries, customer uuid.UUID
 		}
 		if g.ProductID == product.ID {
 			st.Grants = append(st.Grants, g)
+			if models.DerefStr(g.GrantReason) == string(models.GrantReasonMigration) && strings.HasPrefix(g.SourceID, movedSourcePrefix) {
+				movedGrace, err := isMovedRenewalGrace(ctx, q, g)
+				if err != nil {
+					return st, err
+				}
+				if movedGrace {
+					if st.GraceIDs == nil {
+						st.GraceIDs = make(map[uuid.UUID]bool)
+					}
+					st.GraceIDs[g.ID] = true
+				}
+			}
 		}
 	}
 	return st, nil
@@ -117,11 +153,13 @@ func (st RenewalStanding) CoveredUntil(now time.Time) (*time.Time, bool) {
 	return &end, live
 }
 
-// renewalGrace reports whether g is a grace a wave granted, or what a paid
-// pass moved of one.
-func renewalGrace(g gen.BillingProductAccess) bool {
-	return models.DerefStr(g.GrantReason) == string(models.GrantReasonMigration) &&
-		(strings.HasPrefix(g.SourceID, renewalSourcePrefix) || strings.HasPrefix(g.SourceID, movedSourcePrefix))
+// isRenewalGrace reports whether g is a grace a wave granted directly, or a
+// moved remainder whose chain LoadRenewalStanding traced back to one.
+func (st RenewalStanding) isRenewalGrace(g gen.BillingProductAccess) bool {
+	if models.DerefStr(g.GrantReason) != string(models.GrantReasonMigration) {
+		return false
+	}
+	return strings.HasPrefix(g.SourceID, renewalSourcePrefix) || st.GraceIDs[g.ID]
 }
 
 // RenewalPlan is what a wave does to one customer's access to a product.
@@ -147,8 +185,25 @@ type RenewalPlan struct {
 // grace this wave's key already granted them, nil for none: it is not run
 // twice.
 func PlanRenewal(st RenewalStanding, recorded *gen.BillingProductAccess, deadline, now time.Time) (RenewalPlan, error) {
-	if recorded != nil && (recorded.RequestedEndsAt == nil || !recorded.RequestedEndsAt.Equal(deadline)) {
-		return RenewalPlan{}, ErrIdempotencyKeyReused
+	if recorded != nil {
+		if recorded.RequestedEndsAt == nil || !recorded.RequestedEndsAt.Equal(deadline) {
+			return RenewalPlan{}, ErrIdempotencyKeyReused
+		}
+		if recorded.RevokedAt != nil {
+			return RenewalPlan{}, ErrGrantedWindowRemoved
+		}
+		if recorded.DeletedAt != nil {
+			superseded := false
+			for _, g := range st.Grants {
+				if st.isRenewalGrace(g) && g.EndsAt != nil && g.EndsAt.After(deadline) {
+					superseded = true
+					break
+				}
+			}
+			if !superseded {
+				return RenewalPlan{}, ErrGrantedWindowRemoved
+			}
+		}
 	}
 	_, live := st.CoveredUntil(now)
 	switch {
@@ -161,13 +216,13 @@ func PlanRenewal(st RenewalStanding, recorded *gen.BillingProductAccess, deadlin
 	}
 	p := RenewalPlan{Outcome: billing.AccessRenewalOutcomeScheduled, Deadline: deadline, requested: deadline}
 	for _, g := range st.Grants {
-		if renewalGrace(g) && g.EndsAt != nil && g.EndsAt.After(p.Deadline) {
+		if st.isRenewalGrace(g) && g.EndsAt != nil && g.EndsAt.After(p.Deadline) {
 			p.Outcome, p.Deadline = billing.AccessRenewalOutcomeGraceKept, *g.EndsAt
 		}
 	}
 	for _, g := range st.Grants {
 		switch {
-		case !renewalGrace(g):
+		case !st.isRenewalGrace(g):
 			if recorded == nil && (g.EndsAt == nil || g.EndsAt.After(p.Deadline)) {
 				p.Cut = append(p.Cut, g)
 			}

@@ -1,10 +1,12 @@
 package entitlements
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -256,6 +258,232 @@ func (a *Access) moveGrantsAfter(ctx context.Context, customer, product uuid.UUI
 		cursor = cursor.Add(remaining)
 	}
 	return servicelog.EndAccess(ctx, a.q, a.merchant, changed)
+}
+
+// PullGrantsBack shifts a contiguous chain of finite free grants back into
+// [vacatedFrom, vacatedTo) after a paid window is revoked or retracted, then
+// re-clears any remaining later live paid windows so grants split cleanly
+// around still-live passes with no gaps or overlaps. The caller holds the
+// access timeline lock.
+func (a *Access) PullGrantsBack(ctx context.Context, customer, product uuid.UUID, vacatedFrom, vacatedTo time.Time) error {
+	vacatedFrom, vacatedTo = vacatedFrom.UTC(), vacatedTo.UTC()
+	if !vacatedTo.After(vacatedFrom) {
+		return nil
+	}
+	now := a.now().UTC()
+	purchases, err := a.q.ListLiveFinitePurchasesForTimeline(ctx, gen.ListLiveFinitePurchasesForTimelineParams{
+		MerchantID: a.merchant, CustomerID: customer, ProductID: product,
+	})
+	if err != nil {
+		return err
+	}
+	nonPurchases, err := a.q.ListLivePaidNonPurchaseWindowsForTimeline(ctx, gen.ListLivePaidNonPurchaseWindowsForTimelineParams{
+		MerchantID: a.merchant, CustomerID: customer, ProductID: product, Now: now,
+	})
+	if err != nil {
+		return err
+	}
+	paid := make([]paidSpan, 0, len(purchases)+len(nonPurchases))
+	for _, p := range purchases {
+		if p.EndsAt != nil && p.EndsAt.After(p.StartsAt) {
+			paid = append(paid, paidSpan{start: p.StartsAt.UTC(), end: p.EndsAt.UTC()})
+		}
+	}
+	for _, np := range nonPurchases {
+		if np.EndsAt.After(np.StartsAt) {
+			paid = append(paid, paidSpan{start: np.StartsAt.UTC(), end: np.EndsAt.UTC()})
+		}
+	}
+	slices.SortFunc(paid, func(x, y paidSpan) int {
+		if x.start.Before(y.start) {
+			return -1
+		}
+		if x.start.After(y.start) {
+			return 1
+		}
+		if x.end.Before(y.end) {
+			return -1
+		}
+		if x.end.After(y.end) {
+			return 1
+		}
+		return 0
+	})
+
+	grants, err := a.q.ListGrantWindowsEndingAfter(ctx, gen.ListGrantWindowsEndingAfterParams{
+		MerchantID: a.merchant, CustomerID: customer, ProductID: product, At: vacatedFrom,
+	})
+	if err != nil {
+		return err
+	}
+	grantSpans := make([]paidSpan, 0, len(grants))
+	for _, g := range grants {
+		if g.EndsAt != nil && g.EndsAt.After(g.StartsAt) {
+			grantSpans = append(grantSpans, paidSpan{start: g.StartsAt.UTC(), end: g.EndsAt.UTC()})
+		}
+	}
+
+	target, chainStart := pullBackRange(vacatedFrom, vacatedTo, paid, grantSpans)
+	if !target.Before(chainStart) {
+		return nil
+	}
+
+	expected := chainStart
+	shift := chainStart.Sub(target)
+	var changed []uuid.UUID
+	for _, g := range grants {
+		gStart := g.StartsAt.UTC()
+		if gStart.Before(chainStart) {
+			continue
+		}
+		if gStart.After(expected) {
+			break
+		}
+		ids, err := a.q.MoveGrantWindow(ctx, gen.MoveGrantWindowParams{
+			MerchantID: a.merchant, ID: g.ID, StartsAt: gStart.Add(-shift), Now: now,
+		})
+		if err != nil {
+			return err
+		}
+		changed = append(changed, ids...)
+		if g.EndsAt != nil && g.EndsAt.UTC().After(expected) {
+			expected = g.EndsAt.UTC()
+		}
+	}
+	if len(changed) == 0 {
+		return nil
+	}
+	if err := servicelog.EndAccess(ctx, a.q, a.merchant, changed); err != nil {
+		return err
+	}
+	for _, sp := range paid {
+		if sp.start.Before(target) {
+			continue
+		}
+		if err := a.MoveGrantsAfter(ctx, customer, product, sp.start, sp.end); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// pullBackRange computes the destination target and contiguous chain start for
+// pulling moved grants back into [vacatedFrom, vacatedTo).
+func pullBackRange(vacatedFrom, vacatedTo time.Time, paid, grants []paidSpan) (target, chainStart time.Time) {
+	target = vacatedFrom
+	for {
+		advanced := false
+		for _, sp := range paid {
+			if !sp.start.After(target) && sp.end.After(target) {
+				target = sp.end
+				advanced = true
+			}
+		}
+		for _, g := range grants {
+			if !g.start.After(target) && g.end.After(target) {
+				target = g.end
+				advanced = true
+			}
+		}
+		if !advanced {
+			break
+		}
+	}
+	chainStart = vacatedTo
+	for {
+		advanced := false
+		for _, sp := range paid {
+			if !sp.start.After(chainStart) && sp.end.After(chainStart) {
+				chainStart = sp.end
+				advanced = true
+			}
+		}
+		if !advanced {
+			break
+		}
+	}
+	return target, chainStart
+}
+
+type vacatedSpan struct {
+	customer uuid.UUID
+	product  uuid.UUID
+	from     time.Time
+	to       time.Time
+}
+
+// vacatedSpansOf derives merged chronological [max(starts_at, now), ends_at)
+// intervals per (customer, product) for payment windows that were retracted or
+// revoked.
+func vacatedSpansOf(rows []gen.BillingProductAccess, changed []uuid.UUID, now time.Time) []vacatedSpan {
+	if len(rows) == 0 || len(changed) == 0 {
+		return nil
+	}
+	changedSet := make(map[uuid.UUID]struct{}, len(changed))
+	for _, id := range changed {
+		changedSet[id] = struct{}{}
+	}
+	now = now.UTC()
+	var spans []vacatedSpan
+	for _, r := range rows {
+		if r.EndsAt == nil {
+			continue
+		}
+		if _, ok := changedSet[r.ID]; !ok {
+			continue
+		}
+		from := r.StartsAt.UTC()
+		if now.After(from) {
+			from = now
+		}
+		to := r.EndsAt.UTC()
+		if !to.After(from) {
+			continue
+		}
+		if n := len(spans); n > 0 && spans[n-1].customer == r.CustomerID && spans[n-1].product == r.ProductID && !from.After(spans[n-1].to) {
+			if to.After(spans[n-1].to) {
+				spans[n-1].to = to
+			}
+			continue
+		}
+		spans = append(spans, vacatedSpan{customer: r.CustomerID, product: r.ProductID, from: from, to: to})
+	}
+	return spans
+}
+
+func lockVacatedTimelines(ctx context.Context, tx pgx.Tx, rows []gen.BillingProductAccess) error {
+	if len(rows) == 0 {
+		return nil
+	}
+	type timelineKey struct {
+		customer uuid.UUID
+		product  uuid.UUID
+	}
+	keys := make([]timelineKey, 0, len(rows))
+	for _, r := range rows {
+		keys = append(keys, timelineKey{customer: r.CustomerID, product: r.ProductID})
+	}
+	slices.SortFunc(keys, func(a, b timelineKey) int {
+		if c := bytes.Compare(a.customer[:], b.customer[:]); c != 0 {
+			return c
+		}
+		return bytes.Compare(a.product[:], b.product[:])
+	})
+	for _, k := range slices.Compact(keys) {
+		if err := LockAccessTimeline(ctx, tx, k.customer.String(), k.product); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func pullBackVacatedGrants(ctx context.Context, access *Access, rows []gen.BillingProductAccess, changed []uuid.UUID, now time.Time) error {
+	for _, sp := range vacatedSpansOf(rows, changed, now) {
+		if err := access.PullGrantsBack(ctx, sp.customer, sp.product, sp.from, sp.to); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // LockCustomer takes the per-customer spend lock (the customers row FOR NO

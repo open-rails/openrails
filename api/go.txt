@@ -4069,6 +4069,7 @@ pkg openrails/billing, type NotificationData struct, Message string `json:"messa
 pkg openrails/billing, type NotificationData struct, NewAmount *catalog.Decimal `json:"new_amount,omitempty"`
 pkg openrails/billing, type NotificationData struct, NewProduct string `json:"new_product,omitempty"`
 pkg openrails/billing, type NotificationData struct, NextAttemptAt *time.Time `json:"next_attempt_at,omitempty"`
+pkg openrails/billing, type NotificationData struct, NoticeID string `json:"notice_id,omitempty"`
 pkg openrails/billing, type NotificationData struct, NoticeKind string `json:"notice_kind,omitempty"`
 pkg openrails/billing, type NotificationData struct, OldAmount *catalog.Decimal `json:"old_amount,omitempty"`
 pkg openrails/billing, type NotificationData struct, OverdueAmount *catalog.Decimal `json:"overdue_amount,omitempty"`
