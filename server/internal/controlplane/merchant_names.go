@@ -11,33 +11,91 @@ import (
 	"github.com/open-rails/openrails/internal/merchants"
 )
 
-// RenameMerchant renames an active merchant; its former name resolves
-// nothing. A user's rename (operator=false) needs actorUserID to own the
-// merchant (billing.ErrDenied otherwise) and answers to the reserved names and
-// the creation pattern; actorUserID may hold the
+type renameStore interface {
+	Get(ctx context.Context, id billing.MerchantID) (*merchants.Merchant, error)
+	HoldsMerchantOwner(ctx context.Context, group, userID string) (bool, error)
+	AuthorizeNameClaim(ctx context.Context, name, userID string) error
+	Rename(ctx context.Context, id billing.MerchantID, name string) (*merchants.Merchant, error)
+	RenameChecked(ctx context.Context, id billing.MerchantID, name string, expectedPaired *billing.MerchantID) (*merchants.Merchant, error)
+}
+
+type controlPlaneRenameStore struct {
+	c         *ControlPlane
+	directory *merchants.Service
+}
+
+func (s controlPlaneRenameStore) Get(ctx context.Context, id billing.MerchantID) (*merchants.Merchant, error) {
+	return s.directory.Get(ctx, id)
+}
+
+func (s controlPlaneRenameStore) HoldsMerchantOwner(ctx context.Context, group, userID string) (bool, error) {
+	return s.c.holdsMerchantOwner(ctx, group, userID)
+}
+
+func (s controlPlaneRenameStore) AuthorizeNameClaim(ctx context.Context, name, userID string) error {
+	return s.c.authorizeNameClaim(ctx, name, userID)
+}
+
+func (s controlPlaneRenameStore) Rename(ctx context.Context, id billing.MerchantID, name string) (*merchants.Merchant, error) {
+	return s.directory.Rename(ctx, id, name, s.c.naming)
+}
+
+func (s controlPlaneRenameStore) RenameChecked(ctx context.Context, id billing.MerchantID, name string, expectedPaired *billing.MerchantID) (*merchants.Merchant, error) {
+	return s.directory.RenameChecked(ctx, id, name, s.c.naming, expectedPaired)
+}
+
+// RenameMerchant renames an active merchant (and its active paired twin book,
+// if any); its former name resolves nothing. A user's rename (operator=false)
+// needs actorUserID to own the merchant — and, for a paired test book, its
+// paired live merchant too — (billing.ErrDenied otherwise) and answers to the
+// reserved names and the creation pattern; actorUserID may hold the
 // reserved-name escalation role.
 func (c *ControlPlane) RenameMerchant(ctx context.Context, mid billing.MerchantID, name, actorUserID string, operator bool) (*merchants.Merchant, error) {
 	directory, err := c.directory()
 	if err != nil {
 		return nil, err
 	}
-	if !operator {
-		m, err := directory.Get(ctx, mid)
+	return renameMerchantIn(ctx, controlPlaneRenameStore{c: c, directory: directory}, mid, name, actorUserID, operator)
+}
+
+func renameMerchantIn(ctx context.Context, store renameStore, mid billing.MerchantID, name, actorUserID string, operator bool) (*merchants.Merchant, error) {
+	if operator {
+		return store.Rename(ctx, mid, name)
+	}
+	m, err := store.Get(ctx, mid)
+	if err != nil {
+		return nil, err
+	}
+	owner, err := store.HoldsMerchantOwner(ctx, m.PermissionGroupID, actorUserID)
+	if err != nil {
+		return nil, err
+	}
+	if !owner {
+		return nil, fmt.Errorf("%w: only an owner of merchant %s renames it", billing.ErrDenied, mid)
+	}
+	if m.Environment == billing.MerchantEnvironmentTest && m.PairedMerchantID != nil {
+		live, err := store.Get(ctx, *m.PairedMerchantID)
+		if errors.Is(err, billing.ErrMerchantNotFound) {
+			return nil, fmt.Errorf("%w: only an owner of the paired live merchant renames %s", billing.ErrDenied, mid)
+		}
 		if err != nil {
 			return nil, err
 		}
-		owner, err := c.holdsMerchantOwner(ctx, m.PermissionGroupID, actorUserID)
+		liveOwner, err := store.HoldsMerchantOwner(ctx, live.PermissionGroupID, actorUserID)
 		if err != nil {
 			return nil, err
 		}
-		if !owner {
-			return nil, fmt.Errorf("%w: only an owner of merchant %s renames it", billing.ErrDenied, mid)
-		}
-		if err := c.authorizeNameClaim(ctx, name, actorUserID); err != nil {
-			return nil, err
+		if !liveOwner {
+			return nil, fmt.Errorf("%w: only an owner of merchant %s renames it", billing.ErrDenied, live.ID)
 		}
 	}
-	return directory.Rename(ctx, mid, name, c.naming)
+	if err := store.AuthorizeNameClaim(ctx, name, actorUserID); err != nil {
+		return nil, err
+	}
+	if m.Environment == billing.MerchantEnvironmentTest {
+		return store.RenameChecked(ctx, mid, name, m.PairedMerchantID)
+	}
+	return store.Rename(ctx, mid, name)
 }
 
 // holdsMerchantOwner reports whether userID holds the owner role in the

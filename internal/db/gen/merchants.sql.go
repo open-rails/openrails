@@ -314,22 +314,53 @@ func (q *Queries) LockMerchantManifestBootstrap(ctx context.Context, lockKey int
 	return err
 }
 
-const lockMerchantNameForRename = `-- name: LockMerchantNameForRename :one
-SELECT slug, paired_merchant_id FROM billing.merchants
-WHERE id = $1::uuid AND deleted_at IS NULL
+const lockMerchantPairForRename = `-- name: LockMerchantPairForRename :many
+SELECT id, slug, environment, paired_merchant_id
+FROM billing.merchants
+WHERE deleted_at IS NULL
+  AND (
+    id = $1::uuid
+    OR id = (
+      SELECT paired_merchant_id
+      FROM billing.merchants
+      WHERE id = $1::uuid AND deleted_at IS NULL
+    )
+  )
+ORDER BY id
 FOR UPDATE
 `
 
-type LockMerchantNameForRenameRow struct {
+type LockMerchantPairForRenameRow struct {
+	ID               uuid.UUID
 	Slug             string
+	Environment      string
 	PairedMerchantID *uuid.UUID
 }
 
-func (q *Queries) LockMerchantNameForRename(ctx context.Context, id uuid.UUID) (LockMerchantNameForRenameRow, error) {
-	row := q.db.QueryRow(ctx, lockMerchantNameForRename, id)
-	var i LockMerchantNameForRenameRow
-	err := row.Scan(&i.Slug, &i.PairedMerchantID)
-	return i, err
+// Locks an active merchant and its active paired twin (if any) in id order.
+func (q *Queries) LockMerchantPairForRename(ctx context.Context, id uuid.UUID) ([]LockMerchantPairForRenameRow, error) {
+	rows, err := q.db.Query(ctx, lockMerchantPairForRename, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []LockMerchantPairForRenameRow
+	for rows.Next() {
+		var i LockMerchantPairForRenameRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Slug,
+			&i.Environment,
+			&i.PairedMerchantID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const lockMerchantProvisionClaim = `-- name: LockMerchantProvisionClaim :exec
@@ -383,7 +414,7 @@ func (q *Queries) RecordPurgeInventory(ctx context.Context, arg RecordPurgeInven
 
 const renameMerchant = `-- name: RenameMerchant :exec
 UPDATE billing.merchants SET slug = $1::text, updated_at = now()
-WHERE id = $2::uuid
+WHERE id = $2::uuid AND deleted_at IS NULL
 `
 
 type RenameMerchantParams struct {
