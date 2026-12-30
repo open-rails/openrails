@@ -225,8 +225,10 @@ const (
 	// it tells something new.
 	AccessRenewalOutcomeScheduled AccessRenewalOutcome = "scheduled"
 	// AccessRenewalOutcomeGraceKept means an earlier request already promised
-	// the customer access until the result's later GraceEndsAt: their access,
-	// discount and notice are left as they are.
+	// the customer access until the result's later GraceEndsAt: their access
+	// and discounts are left as they are, and an access_renewal_required
+	// notice for the kept GraceEndsAt is queued only when Notify is true and
+	// none is already open for it.
 	AccessRenewalOutcomeGraceKept AccessRenewalOutcome = "grace_kept"
 	// AccessRenewalOutcomeSkippedPaid means the customer paid for the product
 	// or another of its tier group and still holds it, by a subscription or a

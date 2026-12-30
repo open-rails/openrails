@@ -10,7 +10,6 @@ package notice
 import (
 	"context"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -127,10 +126,12 @@ func SubscriptionKey(id uuid.UUID, kind string) string {
 func InvoiceKey(id uuid.UUID, kind string) string { return "invoice:" + id.String() + ":" + kind }
 
 // AccessRenewalKey is the notice of kind, an access renewal's or its
-// reminder's, about product's access ending at endsAt. Another deadline is
-// another notice: a destination emails a notice once, when it first shows it.
-func AccessRenewalKey(product uuid.UUID, kind string, endsAt time.Time) string {
-	return "product:" + product.String() + ":" + kind + ":" + strconv.FormatInt(endsAt.UnixMicro(), 10)
+// reminder's, about product under its fact's noticeID (without the ntf_
+// prefix). Each recorded offer or reminder has its own key so a destination
+// always emails it, while its notice_resolved fact names the same noticeID to
+// withdraw it.
+func AccessRenewalKey(product uuid.UUID, kind, noticeID string) string {
+	return "product:" + product.String() + ":" + kind + ":" + noticeID
 }
 
 // Of is the change a fact of eventType with data, logged as eventID
@@ -158,7 +159,9 @@ func Of(eventType string, data models.NotificationData, eventID string) (Change,
 			return Change{}, false
 		}
 	case kind == AccessRenewalRequired || kind == AccessRenewalReminder:
-		// Its product and deadline key it.
+		if data.NoticeID == "" || data.ProductID.IsZero() || (eventType != Updated && data.EndedAt == nil) {
+			return Change{}, false
+		}
 	case kind == subscriptionRenewed && eventType != Updated:
 		if !data.DowngradeApplied {
 			return Change{}, false
@@ -199,19 +202,20 @@ func subjectKey(data models.NotificationData, kind string) (string, bool) {
 		return SubscriptionKey(data.SubscriptionID.UUID(), kind), true
 	case !data.InvoiceID.IsZero():
 		return InvoiceKey(data.InvoiceID.UUID(), kind), true
-	case (kind == AccessRenewalRequired || kind == AccessRenewalReminder) && !data.ProductID.IsZero() && data.EndedAt != nil:
-		return AccessRenewalKey(data.ProductID.UUID(), kind, *data.EndedAt), true
+	case (kind == AccessRenewalRequired || kind == AccessRenewalReminder) && !data.ProductID.IsZero() && data.NoticeID != "":
+		return AccessRenewalKey(data.ProductID.UUID(), kind, data.NoticeID), true
 	}
 	return "", false
 }
 
 // Ref names one notice: its kind about a subscription, an invoice, or
-// product's access ending at EndsAt.
+// product's access ending at EndsAt under NoticeID.
 type Ref struct {
 	Subscription uuid.UUID
 	Invoice      uuid.UUID
 	Product      uuid.UUID
 	EndsAt       time.Time
+	NoticeID     string
 	Kind         string
 }
 
@@ -221,9 +225,10 @@ func Subscription(id uuid.UUID, kind string) Ref { return Ref{Subscription: id, 
 // Invoice is the notice of kind about invoice id.
 func Invoice(id uuid.UUID, kind string) Ref { return Ref{Invoice: id, Kind: kind} }
 
-// AccessRenewal is the notice of kind about product's access ending at endsAt.
-func AccessRenewal(product uuid.UUID, kind string, endsAt time.Time) Ref {
-	return Ref{Product: product, EndsAt: endsAt, Kind: kind}
+// AccessRenewal is the notice of kind about product's access ending at endsAt,
+// identified by noticeID (its fact id without the ntf_ prefix).
+func AccessRenewal(product uuid.UUID, kind string, endsAt time.Time, noticeID string) Ref {
+	return Ref{Product: product, EndsAt: endsAt, NoticeID: noticeID, Kind: kind}
 }
 
 // Key is the notice's id at its destination.
@@ -232,14 +237,19 @@ func (r Ref) Key() string {
 	case r.Subscription != uuid.Nil:
 		return SubscriptionKey(r.Subscription, r.Kind)
 	case r.Product != uuid.Nil:
-		return AccessRenewalKey(r.Product, r.Kind, r.EndsAt)
+		return AccessRenewalKey(r.Product, r.Kind, r.NoticeID)
 	}
 	return InvoiceKey(r.Invoice, r.Kind)
 }
 
 // Data is what a notice_resolved fact of r carries.
 func (r Ref) Data() models.NotificationData {
-	data := models.NotificationData{NoticeKind: r.Kind, SubscriptionID: billing.SubscriptionID(r.Subscription), InvoiceID: billing.InvoiceID(r.Invoice)}
+	data := models.NotificationData{
+		NoticeKind:     r.Kind,
+		NoticeID:       r.NoticeID,
+		SubscriptionID: billing.SubscriptionID(r.Subscription),
+		InvoiceID:      billing.InvoiceID(r.Invoice),
+	}
 	if r.Product != uuid.Nil {
 		data.ProductID, data.EndedAt = billing.ProductID(r.Product), &r.EndsAt
 	}

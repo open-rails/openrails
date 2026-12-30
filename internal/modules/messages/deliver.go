@@ -300,6 +300,7 @@ func (s *Service) publication(ctx context.Context, kind string, data models.Noti
 		return notify.Publication{}, false, err
 	}
 	data.NoticeKind = ""
+	data.NoticeID = ""
 	m, err := s.compose(ctx, mid.UUID(), kind, data, fact.OccurredAt, customer, defaultLocale)
 	if err != nil {
 		return notify.Publication{}, false, err

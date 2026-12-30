@@ -209,15 +209,6 @@ func RecordAccessRenewalReminder(ctx context.Context, database *db.DB, customer 
 		}
 		endsAt := end.UTC().Truncate(time.Microsecond)
 
-		factID := uuidutil.DerivedV7(endsAt, customer, uuidutil.Name("access-renewal-reminder", prod.ID.String(), endsAt.Format(time.RFC3339Nano)))
-		exists, err := q.NotificationFactExists(ctx, gen.NotificationFactExistsParams{
-			MerchantID: mid.UUID(),
-			ID:         billingfact.EventID(factID),
-		})
-		if err != nil || exists {
-			return err
-		}
-
 		open, err := notificationinbox.OpenAccessRenewals(ctx, q, customer, prod.ID)
 		if err != nil {
 			return err
@@ -225,6 +216,14 @@ func RecordAccessRenewalReminder(ctx context.Context, database *db.DB, customer 
 		asked := slices.IndexFunc(open, func(a notificationinbox.AccessRenewal) bool { return a.Ref.Kind == notice.AccessRenewalRequired })
 		if asked < 0 || open[asked].ToldAt.After(minCreatedAt) {
 			return nil
+		}
+		factID := uuidutil.DerivedV7(endsAt, customer, uuidutil.Name("access-renewal-reminder", prod.ID.String(), open[asked].Ref.NoticeID, endsAt.Format(time.RFC3339Nano)))
+		exists, err := q.NotificationFactExists(ctx, gen.NotificationFactExistsParams{
+			MerchantID: mid.UUID(),
+			ID:         billingfact.EventID(factID),
+		})
+		if err != nil || exists {
+			return err
 		}
 		reqData := open[asked].Data
 
@@ -239,6 +238,7 @@ func RecordAccessRenewalReminder(ctx context.Context, database *db.DB, customer 
 			ProductID:             billing.ProductID(prod.ID),
 			ProductName:           productName,
 			EndedAt:               &endsAt,
+			NoticeID:              factID.String(),
 			Currency:              reqData.Currency,
 			BillingIntervalMonths: reqData.BillingIntervalMonths,
 			BillingIntervalHours:  reqData.BillingIntervalHours,

@@ -12,6 +12,8 @@ import (
 	"github.com/open-rails/openrails/billing"
 	"github.com/open-rails/openrails/internal/db/gen"
 	"github.com/open-rails/openrails/internal/modules/entitlements"
+	"github.com/open-rails/openrails/internal/notice"
+	"github.com/open-rails/openrails/internal/notificationinbox"
 	"github.com/open-rails/openrails/internal/shared/apperr"
 )
 
@@ -168,9 +170,28 @@ func TestValidateRenewalDiscountAndNoticeData(t *testing.T) {
 		require.True(t, errors.As(retagRenewalItemError(reused, 2, "customer_id"), &ae))
 		require.Equal(t, "Idempotency-Key", ae.Param)
 
+		require.True(t, errors.As(retagRenewalItemError(entitlements.ErrIdempotencyKeyReused, 2, "customer_id"), &ae))
+		require.Equal(t, billing.CodeIdempotencyKeyReused, ae.Code)
+		require.Equal(t, "Idempotency-Key", ae.Param)
+
+		require.True(t, errors.As(retagRenewalItemError(entitlements.ErrGrantedWindowRemoved, 0, "customer_id"), &ae))
+		require.Equal(t, 409, ae.Status)
+		require.Equal(t, billing.CodeResourceConflict, ae.Code)
+		require.Equal(t, "Idempotency-Key", ae.Param)
+
 		notFound := apperr.New(404, billing.CodeResourceNotFound, "not found").WithParam("discount")
 		require.True(t, errors.As(retagRenewalItemError(notFound, 1, "discount_id"), &ae))
 		require.Equal(t, "items[1].discount_id", ae.Param)
+	})
+
+	t.Run("hasOpenRenewalNoticeForDeadline matches only required notice at exact deadline", func(t *testing.T) {
+		other := grace.Add(24 * time.Hour)
+		open := []notificationinbox.AccessRenewal{
+			{Ref: notice.AccessRenewal(prod.ID, notice.AccessRenewalReminder, grace, uuid.NewString())},
+			{Ref: notice.AccessRenewal(prod.ID, notice.AccessRenewalRequired, other, uuid.NewString())},
+		}
+		require.False(t, hasOpenRenewalNoticeForDeadline(open, grace))
+		require.True(t, hasOpenRenewalNoticeForDeadline(open, other))
 	})
 
 	t.Run("deterministic source_id fits column bound and fact ID is stable", func(t *testing.T) {
