@@ -30,6 +30,7 @@ migration 0026_configuration_unresolved.up.sql sha256:95b44b2123259cd5a353485997
 migration 0027_merchant_provision_claim.up.sql sha256:e158f56c1e724977858a99b090191aa112b5472c10f5ac87f8f941397ca5b46e
 migration 0028_price_migration_item_cadence_blocked.up.sql sha256:94a00311399a5c4de4b63b91007aa407f76a366abbdb70f1f704e2a68d387d22
 migration 0029_inline_derive_invoice_line_end.up.sql sha256:61864e2730bb2533a184ec534765e7807848c684b1ea7a73b525304d5e8bbe69
+migration 0030_held_mail_history.up.sql sha256:ac9994dd0816cbbdc3c62e50a34df41954c16ed251fa2837d397d6f06821720e
 
 table billing.actions
   column id uuid NOT NULL DEFAULT uuidv7()
@@ -2067,7 +2068,7 @@ table billing.merchant_config_changes
   constraint merchant_config_changes_changes_check CHECK (((jsonb_typeof(changes) = 'object'::text) AND (jsonb_typeof((changes -> 'version'::text)) = 'number'::text) AND (octet_length((changes)::text) <= 262144)))
   constraint merchant_config_changes_merchant_id_fkey FOREIGN KEY (merchant_id) REFERENCES billing.merchants(id) ON DELETE RESTRICT
   constraint merchant_config_changes_object_id_check CHECK (((octet_length(object_id) >= 1) AND (octet_length(object_id) <= 512)))
-  constraint merchant_config_changes_object_type_check CHECK ((object_type = ANY (ARRAY['product'::text, 'price'::text, 'meter'::text, 'allowance'::text, 'grant'::text, 'merchant'::text, 'messages'::text, 'psp'::text, 'custodian'::text, 'controls'::text, 'customer'::text, 'discount'::text, 'discount_code'::text, 'tax_provider'::text, 'shipping_rate'::text, 'shipping_provider'::text])))
+  constraint merchant_config_changes_object_type_check CHECK ((object_type = ANY (ARRAY['product'::text, 'price'::text, 'meter'::text, 'allowance'::text, 'grant'::text, 'merchant'::text, 'messages'::text, 'psp'::text, 'custodian'::text, 'controls'::text, 'customer'::text, 'discount'::text, 'discount_code'::text, 'tax_provider'::text, 'shipping_rate'::text, 'shipping_provider'::text, 'held_mail'::text])))
   constraint merchant_config_changes_pkey PRIMARY KEY (merchant_id, id)
   constraint merchant_config_changes_reason_check CHECK (((octet_length(reason) >= 1) AND (octet_length(reason) <= 1024)))
   constraint merchant_config_changes_request_id_check CHECK (((octet_length(request_id) >= 1) AND (octet_length(request_id) <= 128)))

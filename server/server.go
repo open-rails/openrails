@@ -206,12 +206,12 @@ type Deps struct {
 
 // Server is a standalone OpenRails server.
 type Server struct {
-	cfg               Config
-	engine            *embedded.Engine
-	graph             *app.App
-	pool              *pgxpool.Pool
-	cp                *controlplane.ControlPlane
-	surface           *httpserver.Server
+	cfg                 Config
+	engine              *embedded.Engine
+	graph               *app.App
+	pool                *pgxpool.Pool
+	cp                  *controlplane.ControlPlane
+	surface             *httpserver.Server
 	directEmail         *inbox.DirectEmail
 	directEmailOutbox   *outbox.Outbox
 	directEmailPool     *pgxpool.Pool
