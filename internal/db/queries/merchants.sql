@@ -39,14 +39,25 @@ FROM billing.merchants
 WHERE permission_group_id = ANY(sqlc.arg(group_ids)::text[]) AND deleted_at IS NULL
 ORDER BY slug, environment;
 
--- name: LockMerchantNameForRename :one
-SELECT slug, paired_merchant_id FROM billing.merchants
-WHERE id = sqlc.arg(id)::uuid AND deleted_at IS NULL
+-- name: LockMerchantPairForRename :many
+-- Locks an active merchant and its active paired twin (if any) in id order.
+SELECT id, slug, environment, paired_merchant_id
+FROM billing.merchants
+WHERE deleted_at IS NULL
+  AND (
+    id = sqlc.arg(id)::uuid
+    OR id = (
+      SELECT paired_merchant_id
+      FROM billing.merchants
+      WHERE id = sqlc.arg(id)::uuid AND deleted_at IS NULL
+    )
+  )
+ORDER BY id
 FOR UPDATE;
 
 -- name: RenameMerchant :exec
 UPDATE billing.merchants SET slug = sqlc.arg(slug)::text, updated_at = now()
-WHERE id = sqlc.arg(id)::uuid;
+WHERE id = sqlc.arg(id)::uuid AND deleted_at IS NULL;
 
 -- name: GetLiveMerchantBySlugAndEnvironment :one
 SELECT id, slug, status, permission_group_id, environment, paired_merchant_id

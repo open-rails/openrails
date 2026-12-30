@@ -230,6 +230,35 @@ func TestMerchantHost(t *testing.T) {
 		w.command(t, map[string]any{"Op": "host-rename", "Merchant": m.MerchantID, "Account": w.AliceID, "Body": billing.RenameMerchantParams{Name: "owner-renamed"}}, &renamed)
 		require.Equal(t, "owner-renamed", renamed.Name, "its owner renames it")
 	})
+	t.Run("OR-J32-S29/test-book-only-owner-cannot-rename-paired-live-merchant", func(t *testing.T) {
+		w := newStandaloneWorld(t)
+		m := hostProvision(t, w, "paired-shop")
+		require.NotNil(t, m.PairedMerchantID, "provisioning a live merchant auto-pairs a test book")
+		var assigned bool
+		w.command(t, map[string]any{"Op": "host-membership", "Merchant": m.MerchantID, "ID": w.AliceID}, &assigned)
+		w.command(t, map[string]any{"Op": "host-membership", "Merchant": *m.PairedMerchantID, "ID": w.BobID}, &assigned)
+
+		refused := w.commandError(t, map[string]any{"Op": "host-rename", "Merchant": *m.PairedMerchantID, "Account": w.BobID, "Body": billing.RenameMerchantParams{Name: "hijacked"}})
+		require.Contains(t, refused, billing.ErrDenied.Error(), "owning only the paired test book is denied")
+		require.Contains(t, refused, "only an owner")
+
+		var liveBook, testBook billing.Merchant
+		w.command(t, map[string]any{"Op": "host-get", "Merchant": m.MerchantID}, &liveBook)
+		w.command(t, map[string]any{"Op": "host-get", "Merchant": *m.PairedMerchantID}, &testBook)
+		require.Equal(t, "paired-shop", liveBook.Slug, "the refused test-book rename leaves the live slug unchanged")
+		require.Equal(t, "paired-shop", testBook.Slug, "the refused test-book rename leaves the test slug unchanged")
+
+		w.command(t, map[string]any{"Op": "host-membership", "Merchant": *m.PairedMerchantID, "ID": w.AliceID}, &assigned)
+		var renamed billing.MerchantName
+		w.command(t, map[string]any{"Op": "host-rename", "Merchant": *m.PairedMerchantID, "Account": w.AliceID, "Body": billing.RenameMerchantParams{Name: "renamed-via-test"}}, &renamed)
+		require.Equal(t, *m.PairedMerchantID, renamed.ID)
+		require.Equal(t, "renamed-via-test", renamed.Name)
+
+		w.command(t, map[string]any{"Op": "host-get", "Merchant": m.MerchantID}, &liveBook)
+		w.command(t, map[string]any{"Op": "host-get", "Merchant": *m.PairedMerchantID}, &testBook)
+		require.Equal(t, "renamed-via-test", liveBook.Slug, "owning both books renames the live book")
+		require.Equal(t, "renamed-via-test", testBook.Slug, "owning both books renames the test book")
+	})
 	t.Run("OR-J32-S13/the-manifest-never-configures-a-merchant-a-user-claimed-under-a-declared-name", func(t *testing.T) {
 		w := newWorld(t)
 		t.Cleanup(func() {

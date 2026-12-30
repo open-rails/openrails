@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -20,9 +21,23 @@ import (
 // merchant, unique among them. A rename changes it; the former name resolves
 // nothing and is free to claim.
 
-// Rename gives an active merchant (and its paired twin book, if any) a new
-// name; renaming to its own name changes nothing.
+var errRetryRenameLock = errors.New("merchants: retry rename lock")
+
+// Rename gives an active merchant (and its active paired twin book, if any) a
+// new name; renaming to its own name changes nothing.
 func (s *Service) Rename(ctx context.Context, id billing.MerchantID, name string, policy config.NamingPolicy) (*Merchant, error) {
+	return s.rename(ctx, id, name, policy, false, nil)
+}
+
+// RenameChecked is Rename for a user-initiated test-book rename: under the
+// row lock it verifies the test book's pairing still matches expectedPaired
+// (returning billing.ErrConflict otherwise) so a concurrent pairing cannot let
+// a test-book-only owner rename a live book.
+func (s *Service) RenameChecked(ctx context.Context, id billing.MerchantID, name string, policy config.NamingPolicy, expectedPaired *billing.MerchantID) (*Merchant, error) {
+	return s.rename(ctx, id, name, policy, true, expectedPaired)
+}
+
+func (s *Service) rename(ctx context.Context, id billing.MerchantID, name string, policy config.NamingPolicy, checkPaired bool, expectedPaired *billing.MerchantID) (*Merchant, error) {
 	name = normalizeSlug(name)
 	if err := billing.ValidateMerchantSlug(name); err != nil {
 		return nil, fmt.Errorf("%w: %w", billing.ErrInvalidMerchantName, err)
@@ -30,32 +45,100 @@ func (s *Service) Rename(ctx context.Context, id billing.MerchantID, name string
 	if !policy.Enabled {
 		return nil, billing.ErrRenamesDisabled
 	}
-	err := s.pool.MerchantTx(ctx, id, func(ctx context.Context, tx pgx.Tx) error {
-		q := gen.New(tx)
-		locked, err := q.LockMerchantNameForRename(ctx, id.UUID())
-		if errors.Is(err, pgx.ErrNoRows) {
-			return billing.ErrMerchantNotFound
-		}
-		if err != nil || locked.Slug == name {
-			return err
-		}
-		if err := q.RenameMerchant(ctx, gen.RenameMerchantParams{ID: id.UUID(), Slug: name}); err != nil {
-			return err
-		}
-		if locked.PairedMerchantID != nil {
-			if _, err := q.LockMerchantNameForRename(ctx, *locked.PairedMerchantID); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+	var err error
+	for attempt := range 2 {
+		err = s.pool.MerchantTx(ctx, id, func(ctx context.Context, tx pgx.Tx) error {
+			q := gen.New(tx)
+			rows, err := q.LockMerchantPairForRename(ctx, id.UUID())
+			if err != nil {
 				return err
 			}
-			if err := q.RenameMerchant(ctx, gen.RenameMerchantParams{ID: *locked.PairedMerchantID, Slug: name}); err != nil {
+			updates, retry, err := planRename(id, name, rows, checkPaired, expectedPaired, attempt == 0)
+			if err != nil {
 				return err
 			}
+			if retry {
+				return errRetryRenameLock
+			}
+			for _, rowID := range updates {
+				if err := q.RenameMerchant(ctx, gen.RenameMerchantParams{ID: rowID, Slug: name}); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+		if !errors.Is(err, errRetryRenameLock) {
+			break
 		}
-		return nil
-	})
+	}
 	if err != nil {
 		return nil, nameClaimError(err)
 	}
 	return s.Get(ctx, id)
+}
+
+// planRename picks the active rows to rename from LockMerchantPairForRename's
+// locked set. Row locks are already held in ascending id order; updates run
+// live-before-test so concurrent claims for the same slug cannot deadlock on
+// the (slug, environment) unique index.
+func planRename(
+	id billing.MerchantID,
+	name string,
+	rows []gen.LockMerchantPairForRenameRow,
+	checkPaired bool,
+	expectedPaired *billing.MerchantID,
+	canRetry bool,
+) (updates []uuid.UUID, retry bool, err error) {
+	var target *gen.LockMerchantPairForRenameRow
+	for i := range rows {
+		if rows[i].ID == id.UUID() {
+			target = &rows[i]
+			break
+		}
+	}
+	if target == nil {
+		return nil, false, billing.ErrMerchantNotFound
+	}
+	targetPaired := pairedMerchantID(target.PairedMerchantID)
+	isTestBook := billing.MerchantEnvironment(target.Environment) == billing.MerchantEnvironmentTest
+	if checkPaired && isTestBook && !sameMerchantIDPtr(expectedPaired, targetPaired) {
+		return nil, false, fmt.Errorf("%w: merchant %s pairing changed during rename", billing.ErrConflict, id)
+	}
+	var paired *gen.LockMerchantPairForRenameRow
+	if target.PairedMerchantID != nil {
+		for i := range rows {
+			if rows[i].ID == *target.PairedMerchantID {
+				paired = &rows[i]
+				break
+			}
+		}
+		if paired == nil {
+			if canRetry {
+				return nil, true, nil
+			}
+			if checkPaired && isTestBook && expectedPaired != nil {
+				return nil, false, fmt.Errorf("%w: paired live merchant %s is no longer active", billing.ErrConflict, *expectedPaired)
+			}
+		}
+	}
+	first, second := target, paired
+	if paired != nil && isTestBook {
+		first, second = paired, target
+	}
+	if first.Slug != name {
+		updates = append(updates, first.ID)
+	}
+	if second != nil && second.Slug != name {
+		updates = append(updates, second.ID)
+	}
+	return updates, false, nil
+}
+
+func sameMerchantIDPtr(a, b *billing.MerchantID) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return *a == *b
 }
 
 // GetBySlug resolves an active merchant's current name. A bare "<slug>"

@@ -43,15 +43,17 @@ func (s *Server) RestoreMerchant(ctx context.Context, id billing.MerchantID) (*b
 	return s.graph.Runtime.Merchants.Restore(ctx, id)
 }
 
-// RenameMerchant is the operator's rename of an active merchant; its former
-// name resolves nothing.
+// RenameMerchant is the operator's rename of an active merchant (and its
+// active paired twin book, if any); its former name resolves nothing.
 func (s *Server) RenameMerchant(ctx context.Context, id billing.MerchantID, req billing.RenameMerchantParams) (*billing.MerchantName, error) {
 	return s.rename(ctx, id, req, "")
 }
 
-// RenameUserMerchant is userID's rename of a merchant they own: a user who
-// does not hold its owner role is billing.ErrDenied, and the name also answers
-// to Config.MerchantCreation's reserved names and pattern.
+// RenameUserMerchant is userID's rename of a merchant they own (and its active
+// paired twin book, if any): a user who does not hold its owner role — and,
+// for a paired test book, the paired live merchant's owner role — is
+// billing.ErrDenied, and the name also answers to Config.MerchantCreation's
+// reserved names and pattern.
 func (s *Server) RenameUserMerchant(ctx context.Context, id billing.MerchantID, userID string, req billing.RenameMerchantParams) (*billing.MerchantName, error) {
 	if userID == "" {
 		return nil, fmt.Errorf("%w: a user rename names its user", billing.ErrInvalid)
